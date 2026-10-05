@@ -63,13 +63,15 @@ and your cleaned training CSV.
 ### 1. Install
 
 ```bash
-pip install torch torchvision numpy pandas scikit-learn pyyaml tqdm pillow
+pip install torch torchvision numpy pandas scipy scikit-learn pyyaml tqdm pillow pytest
 ```
 
-To use the paper's AutoAugment and Cutout, clone
-[Group-Interference-Marking](https://github.com/Gracellgg/Group-Interference-Marking)
-and set `export GIM_REPO=/path/to/Group-Interference-Marking`. If it is not set, the
-loader uses stand-ins and prints a warning.
+All code is in this repo. The paper's AutoAugment (CIFAR-10 policy) and Cutout are
+re-written in `scripts/augment.py` with the same behaviour as the paper code. To check:
+
+```bash
+python -m pytest tests/
+```
 
 ### 2. Make the splits (one time)
 

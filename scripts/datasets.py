@@ -21,11 +21,9 @@ Quick use:
     loaders["train"], loaders["val"], loaders["hold_out_test_set"]
 """
 import hashlib
-import importlib
 import json
 import os
 import random
-import sys
 import warnings
 
 import numpy as np
@@ -35,6 +33,8 @@ import torchvision.transforms as T
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision.transforms import InterpolationMode
+
+from scripts.augment import AutoAugment, Cutout
 
 # Paper code uses mean 0 / std 1 (setMean 0, setStd 1), i.e. only ToTensor's [0, 1] scaling.
 NORM_MEAN = [0.0, 0.0, 0.0]
@@ -128,71 +128,14 @@ ISIC2019_CONDITIONS = {
 }
 
 
-class _CutoutPIL:
-    """Stand-in for Cutout_v0 (DeVries & Taylor, 2017): n_holes squares of
-    length x length set to 0, centre uniform in the image, clipped at the border."""
-    def __init__(self, n_holes=1, length=16):
-        self.n_holes, self.length = n_holes, length
-
-    def __call__(self, img):
-        a = np.array(img)
-        h, w = a.shape[:2]
-        for _ in range(self.n_holes):
-            y, x = np.random.randint(h), np.random.randint(w)
-            y1, y2 = max(0, y - self.length // 2), min(h, y + self.length // 2)
-            x1, x2 = max(0, x - self.length // 2), min(w, x + self.length // 2)
-            a[y1:y2, x1:x2] = 0
-        return Image.fromarray(a)
-
-
-PAPER_REPO_ENV = "GIM_REPO"   # path to a local clone of Gracellgg/Group-Interference-Marking
-
-
-def _load_paper_data_utils(paper_repo=None):
-    """Load dataloaders/data_utils.py from a local clone of the paper repo.
-    The paper repo has no license, so its code is not copied here; it is
-    loaded from your clone (paper_repo, or the GIM_REPO env var)."""
-    paper_repo = paper_repo or os.environ.get(PAPER_REPO_ENV)
-    if paper_repo:
-        folder = os.path.abspath(os.path.join(paper_repo, "dataloaders"))
-        if not os.path.exists(os.path.join(folder, "data_utils.py")):
-            raise FileNotFoundError(f"data_utils.py not found in {folder}")
-        # Import as a top-level module (not via the paper's package __init__,
-        # which needs skimage and sklearn). sys.path also reaches spawned workers.
-        if folder not in sys.path:
-            sys.path.insert(0, folder)
-        mod = importlib.import_module("data_utils")
-        if os.path.dirname(os.path.abspath(mod.__file__)) != folder:
-            raise ImportError(f"another 'data_utils' module is already imported: {mod.__file__}")
-        return mod
-    try:
-        from dataloaders import data_utils   # paper repo already on sys.path
-        return data_utils
-    except ImportError:
-        return None
-
-
-def _paper_autoaug_cutout(paper_repo=None):
-    """AutoAugment and Cutout_v0 from the paper repo. If it is not found,
-    use stand-ins and warn: torchvision AutoAugment with the CIFAR-10 policy
-    (the same 25 sub-policies as the paper's list, but other op code and
-    magnitude ranges) and a Cutout with the same rule as Cutout_v0."""
-    mod = _load_paper_data_utils(paper_repo)
-    if mod is not None:
-        return mod.AutoAugment(), mod.Cutout_v0(n_holes=1, length=16)
-    warnings.warn(f"paper repo not found (set {PAPER_REPO_ENV} or paper_repo=): using "
-                  "stand-in AutoAugment and Cutout. The augmentation is NOT identical "
-                  "to the paper.")
-    return T.AutoAugment(T.AutoAugmentPolicy.CIFAR10), _CutoutPIL(1, 16)
-
-
-def paper_transform(train, image_size=128, crop_size=112, paper_repo=None):
+def paper_transform(train, image_size=128, crop_size=112):
     """Same order and values as ISIC2019_Augmentations in the paper code
-    (dataloaders/isic2019_data.py, used by isic2019_dataloader_score_v2)."""
+    (dataloaders/isic2019_data.py, used by isic2019_dataloader_score_v2).
+    AutoAugment and Cutout are our own code (scripts/augment.py) with the same
+    behaviour as the paper code's AutoAugment and Cutout_v0."""
     if not train:
         return T.Compose([T.Resize(image_size), T.CenterCrop(crop_size),
                           T.ToTensor(), T.Normalize(NORM_MEAN, NORM_STD)])
-    autoaug, cutout = _paper_autoaug_cutout(paper_repo)
     affine = [T.RandomAffine(180, scale=(0.8, 1.2), shear=10, interpolation=m)
               for m in (InterpolationMode.NEAREST, InterpolationMode.BICUBIC,
                         InterpolationMode.BILINEAR)]
@@ -203,8 +146,8 @@ def paper_transform(train, image_size=128, crop_size=112, paper_repo=None):
         T.RandomVerticalFlip(),
         T.RandomChoice(affine),                     # full rotation, scale, shear
         T.ColorJitter(brightness=32. / 255., saturation=0.5),
-        autoaug,
-        cutout,                                     # on PIL, before ToTensor (as in paper)
+        AutoAugment(),                              # CIFAR-10 policy
+        Cutout(n_holes=1, length=16),               # on PIL, before ToTensor (as in paper)
         T.ToTensor(),
         T.Normalize(NORM_MEAN, NORM_STD),
     ])
@@ -327,8 +270,7 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
                            hold_out_image_dir=HOLD_OUT_TEST_IMAGE_DIR,
                            train_shuffle=False, sampler="none", sampler_attr="sex_binary",
                            seed=4242,
-                           image_size=128, crop_size=112, check_hash=True,
-                           paper_repo=None):
+                           image_size=128, crop_size=112, check_hash=True):
     """DataLoaders for one condition, with the paper's augmentation on train.
 
     Returns a dict with the condition's splits ("train", "val"[, "test"]),
@@ -340,8 +282,6 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
     sampler: "none" | "class" (inverse class frequency, as get_weighted_sampler in
     the paper code) | "group" (inverse frequency of sampler_attr, e.g. sex_binary).
     A sampler overrides shuffle.
-    paper_repo: local clone of the paper repo, for its AutoAugment and Cutout_v0
-    (or set the GIM_REPO env var). Without it, stand-ins are used.
     """
     if condition not in ISIC2019_CONDITIONS:
         raise ValueError(f"condition must be one of {list(ISIC2019_CONDITIONS)}, got {condition!r}")
@@ -365,7 +305,7 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
             out[split] = eval_loader(df, image_dir)
             continue
         ds = ISIC2019Dataset(df=df, image_dir=image_dir, sensitive_attr=sensitive_attr,
-                             transform=paper_transform(True, image_size, crop_size, paper_repo))
+                             transform=paper_transform(True, image_size, crop_size))
         smp = None if sampler == "none" else \
             make_weighted_sampler(ds.df, balance_by=sampler, sensitive_col=sampler_attr, seed=seed)
         out[split] = DataLoader(ds, batch_size=batch_size, sampler=smp,
