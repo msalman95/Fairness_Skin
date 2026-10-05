@@ -12,6 +12,7 @@ device: cuda:1                 # --device overrides (falls back to cpu without C
 
 data:
   dataset: isic2019            # only isic2019 for now
+  root: /local/scratch/datasets/Medical/ISIC2019   # split CSVs, image folders, hold-out CSV
   split: lesion8020            # paper (val + test + hold_out_test_set) | lesion8020 (val + hold_out_test_set)
   num_classes: 8
   image_size: 128

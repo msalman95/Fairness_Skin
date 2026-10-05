@@ -15,7 +15,7 @@ from scripts.metrics import DEMO_PRESETS, demos_for_dataset
 # Expected keys. A dict value is a nested section; None is a leaf.
 SCHEMA = {
     "name": None, "method": None, "seed": None, "device": None,
-    "data": {"dataset": None, "split": None, "num_classes": None, "image_size": None,
+    "data": {"dataset": None, "root": None, "split": None, "num_classes": None, "image_size": None,
              "crop_size": None, "num_workers": None, "paper_repo": None},
     "select": None,
     "sampler": None, "sampler_attr": None,
