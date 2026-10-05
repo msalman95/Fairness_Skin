@@ -10,11 +10,35 @@ DEMO_PRESETS = {
     "sex":        {0: "Female", 1: "Male"},
 }
 
+# dataset -> {demo axis: csv column}. ISIC 2019 reports both age and sex.
+DATASET_DEMOS = {
+    "isic2019":       {"age": "age_binary", "sex": "sex_binary"},
+    "fitzpatrick17k": {"skin_color": "skin_color_binary"},
+}
+
+def demos_for_dataset(dataset):
+    """Demographic axes (name -> column) to report for a dataset; ISIC* -> age + sex."""
+    key = dataset.lower().replace("-", "").replace("_", "")
+    if key.startswith("isic"):
+        return dict(DATASET_DEMOS["isic2019"])
+    if key.startswith("fitzpatrick"):
+        return dict(DATASET_DEMOS["fitzpatrick17k"])
+    raise KeyError(f"no demographic axes registered for dataset '{dataset}'")
+
 # ---------------- FairMoE metric primitives (kept as the contract) ----------------
 def _round4(v, nd=4):
     """Round a metric to nd decimals, leaving NaN as NaN."""
     v = float(v)
     return v if np.isnan(v) else round(v, nd)
+
+def _check_num_classes(label_list, y_pred_list, num_classes):
+    """num_classes comes from the main script (dataset-specific: ISIC 8, Fitzpatrick 3/9/114, ...),
+    not from the data, so a split that lacks a class still averages over all classes."""
+    if num_classes is None:
+        raise ValueError("num_classes is required; pass the dataset's total number of classes")
+    top = int(max(np.max(label_list), np.max(y_pred_list)))
+    if top >= num_classes:
+        raise ValueError(f"class id {top} found but num_classes={num_classes}")
 
 def get_cm_values(y_true, y_pred, num_classes):
     MCM = metrics.multilabel_confusion_matrix(y_true, y_pred, labels=range(num_classes))
@@ -36,28 +60,48 @@ def _prf_divide(numerator, denominator, zero_division=0):
     result[mask] = 0.0 if zero_division in [0] else 1.0
     return result
 
-def compute_fairness_metrics(label_list, y_pred_list, group_list, zero_division=0, num_classes=None):
+def compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes, zero_division=0,
+                             skip_empty_classes=False):
+    """Gap metrics between group 0 and group 1, averaged (EqOpp/EqOdds) or summed (DP) over classes.
+
+    skip_empty_classes=False : every class counts. A class with no true samples in a group gets
+                               TPR = 0 there (zero_division), as in the GIM reference code.
+    skip_empty_classes=True  : a class counts only if both groups have at least one true sample
+                               of it; the other classes are left out of every gap (DP included).
+                               Also returns n_fair_classes = number of classes that counted.
+    """
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list); group_list = np.asarray(group_list)
-    if num_classes is None:
-        num_classes = int(max(label_list.max(), y_pred_list.max()) + 1)
+    _check_num_classes(label_list, y_pred_list, num_classes)
     keys = ['DP', 'EqOpp0', 'EqOpp1', 'EqOdds',
             'DP_abs', 'EqOpp0_abs', 'EqOpp1_abs', 'EqOdds_abs']
+    if skip_empty_classes:
+        keys.append('n_fair_classes')
     if (group_list == 0).sum() == 0 or (group_list == 1).sum() == 0:
         return {k: float('nan') for k in keys}                  # both groups required
     tn, fn, tp, fp = get_cm_values(label_list[group_list == 0], y_pred_list[group_list == 0], num_classes)
     TPR1 = _prf_divide(tp, tp + fn, zero_division); TNR1 = _prf_divide(tn, tn + fp, zero_division); FPR1 = _prf_divide(fp, tn + fp, zero_division)
+    pos1 = tp + fn
     tn, fn, tp, fp = get_cm_values(label_list[group_list == 1], y_pred_list[group_list == 1], num_classes)
     TPR2 = _prf_divide(tp, tp + fn, zero_division); TNR2 = _prf_divide(tn, tn + fp, zero_division); FPR2 = _prf_divide(fp, tn + fp, zero_division)
+    pos2 = tp + fn
     dp = get_multi_class_dp(y_pred_list, group_list, num_classes)
+    keep = (pos1 > 0) & (pos2 > 0) if skip_empty_classes else np.ones(num_classes, dtype=bool)
+    if not keep.any():
+        out = {k: float('nan') for k in keys}
+        out['n_fair_classes'] = 0
+        return out
+    dTPR, dTNR, dFPR, dp = (TPR1 - TPR2)[keep], (TNR1 - TNR2)[keep], (FPR1 - FPR2)[keep], dp[keep]
     out = {
-        'DP': np.sum(dp), 'EqOpp0': np.average(TNR1 - TNR2), 'EqOpp1': np.average(TPR1 - TPR2),
-        'EqOdds': ((TPR1 - TPR2) + (FPR1 - FPR2)).mean() / 2,
-        'DP_abs': np.sum(np.abs(dp)), 'EqOpp0_abs': np.average(np.abs(TNR1 - TNR2)),
-        'EqOpp1_abs': np.average(np.abs(TPR1 - TPR2)),
-        'EqOdds_abs': np.abs((TPR1 - TPR2) + (FPR1 - FPR2)).mean() / 2,
-        'EqOdds_abs_sep': (np.abs(TPR1 - TPR2) + np.abs(FPR1 - FPR2)).mean()/2
+        'DP': np.sum(dp), 'EqOpp0': np.average(dTNR), 'EqOpp1': np.average(dTPR),
+        'EqOdds': (dTPR + dFPR).mean() / 2,
+        'DP_abs': np.sum(np.abs(dp)), 'EqOpp0_abs': np.average(np.abs(dTNR)),
+        'EqOpp1_abs': np.average(np.abs(dTPR)),
+        'EqOdds_abs': np.abs(dTPR + dFPR).mean() / 2,
     }
-    return {k: _round4(v) for k, v in out.items()}
+    out = {k: _round4(v) for k, v in out.items()}
+    if skip_empty_classes:
+        out['n_fair_classes'] = int(keep.sum())
+    return out
 
 # ---------------- per-group accuracy/precision/recall/f1 (generalized) ----------------
 def cal_group_metrics(label_list, y_pred_list, group_list, demo_name="skin_color", group_names=None):
@@ -79,11 +123,12 @@ def cal_group_metrics(label_list, y_pred_list, group_list, demo_name="skin_color
     return out
 
 # ---------------- final aggregator: overall + per-group (+avg/diff) + fairness ----------------
-def compute_all_metrics(label_list, y_pred_list, group_list, num_classes=None,
-                        demo_name="skin_color", group_names=None):
+def compute_all_metrics(label_list, y_pred_list, group_list, num_classes,
+                        demo_name="skin_color", group_names=None, skip_empty_classes=False):
+    """skip_empty_classes=True also adds "<metric>_skip" gaps (+ n_fair_classes), which count only
+    classes with true samples in both groups; the plain gap keys always keep every class."""
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list); group_list = np.asarray(group_list)
-    if num_classes is None:
-        num_classes = int(max(label_list.max(), y_pred_list.max()) + 1)
+    _check_num_classes(label_list, y_pred_list, num_classes)
 
     out = {
         "Accuracy":          metrics.accuracy_score(label_list, y_pred_list),
@@ -106,7 +151,78 @@ def compute_all_metrics(label_list, y_pred_list, group_list, num_classes=None,
                 out[f"Diff_{met}"] = abs(va - vb)
 
     out.update(compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes=num_classes))
+    if skip_empty_classes:
+        skip = compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes=num_classes,
+                                        skip_empty_classes=True)
+        out.update({(k if k == 'n_fair_classes' else f"{k}_skip"): v for k, v in skip.items()})
     return {k: _round4(v) for k, v in out.items()}
+
+# ---------------- several demographic axes at once (e.g. ISIC: age + sex) ----------------
+def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes, group_names=None,
+                               skip_empty_classes=False):
+    """Overall metrics once, then per-group + fairness metrics for each axis in `groups`.
+
+    groups      : {demo_name: group array}, e.g. {"age": age_binary, "sex": sex_binary}.
+    group_names : optional {demo_name: {gval: name}}; falls back to DEMO_PRESETS.
+    skip_empty_classes : also add the "<metric>_skip" gaps (see compute_all_metrics).
+    Overall keys are unprefixed ("Accuracy", "F1_score", ...); per-axis keys are prefixed
+    with the axis ("age/EqOpp1_abs", "sex/Female_accuracy", ...).
+    """
+    label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list)
+    _check_num_classes(label_list, y_pred_list, num_classes)
+    overall = ("Accuracy", "Balanced_accuracy", "Precision", "Recall", "F1_score")
+    out = {}
+    for demo_name, group_list in groups.items():
+        gn = (group_names or {}).get(demo_name)
+        m = compute_all_metrics(label_list, y_pred_list, group_list, num_classes=num_classes,
+                                demo_name=demo_name, group_names=gn,
+                                skip_empty_classes=skip_empty_classes)
+        for k, v in m.items():
+            if k in overall:
+                out[k] = v
+            else:
+                out[f"{demo_name}/{k}"] = v
+    return out
+
+# ---------------- per-class TPR (recall) for each group of each axis ----------------
+def per_class_tpr(label_list, y_pred_list, groups, num_classes, group_names=None, zero_division=0):
+    """TPR of every class inside every group: {demo: {group_name: {"tpr": [...], "support": [...]}}}.
+
+    `support` is the number of true samples of the class in that group. A class with no
+    true samples in a group gets TPR = NaN (saved as null), not `zero_division`, so that
+    empty cells are not read as 0 recall.
+    """
+    label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list)
+    _check_num_classes(label_list, y_pred_list, num_classes)
+    out = {}
+    for demo_name, group_list in groups.items():
+        group_list = np.asarray(group_list)
+        names = (group_names or {}).get(demo_name) or DEMO_PRESETS.get(demo_name, {0: "Group0", 1: "Group1"})
+        out[demo_name] = {}
+        for gval, gname in names.items():
+            m = group_list == gval
+            _, fn, tp, _ = get_cm_values(label_list[m], y_pred_list[m], num_classes)
+            support = tp + fn
+            tpr = np.where(support > 0, tp / np.maximum(support, 1), np.nan)
+            out[demo_name][gname] = {"tpr": [_round4(v) for v in tpr],
+                                     "support": [int(v) for v in support]}
+    return out
+
+def save_per_class_tpr(tpr_dict, path, **meta):
+    """Append one JSONL row {meta..., "per_class_tpr": tpr_dict}; NaN -> null."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    def clean(o):
+        if isinstance(o, dict):
+            return {k: clean(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [clean(v) for v in o]
+        if isinstance(o, float) and np.isnan(o):
+            return None
+        return o
+    row = {**meta, "per_class_tpr": clean(tpr_dict)}
+    with open(path, "a") as f:
+        f.write(json.dumps(row) + "\n")
+    return row
 
 # ---------------- save one row to a JSONL log (dataset/demo/epoch/seed tagged) ----------------
 def save_metrics(metric_dict, path, **meta):
