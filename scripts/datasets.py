@@ -108,9 +108,20 @@ def seed_worker(worker_id):
 # ======================================================================
 
 ISIC2019_ROOT = "/local/scratch/datasets/Medical/ISIC2019"
-ISIC2019_TRAIN_IMAGE_DIR = os.path.join(ISIC2019_ROOT, "ISIC_2019_Training_Input")
-HOLD_OUT_TEST_CSV = os.path.join(ISIC2019_ROOT, "ISIC_2019_test_clean.csv")
-HOLD_OUT_TEST_IMAGE_DIR = os.path.join(ISIC2019_ROOT, "ISIC_2019_Test_Input")
+
+
+def isic2019_paths(root=ISIC2019_ROOT):
+    """Paths under the ISIC 2019 root folder (the split CSVs are in root too)."""
+    return dict(root=root,
+                image_dir=os.path.join(root, "ISIC_2019_Training_Input"),
+                hold_out_csv=os.path.join(root, "ISIC_2019_test_clean.csv"),
+                hold_out_image_dir=os.path.join(root, "ISIC_2019_Test_Input"))
+
+
+_DEFAULT = isic2019_paths()
+ISIC2019_TRAIN_IMAGE_DIR = _DEFAULT["image_dir"]
+HOLD_OUT_TEST_CSV = _DEFAULT["hold_out_csv"]
+HOLD_OUT_TEST_IMAGE_DIR = _DEFAULT["hold_out_image_dir"]
 ISIC2019_CONDITIONS = {
     "paper": ("isic2019_paper_image_s4242", ("train", "val", "test")),
     "lesion8020": ("isic2019_lesion_8020_s4242", ("train", "val")),

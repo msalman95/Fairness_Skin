@@ -5,7 +5,7 @@ import numpy as np, torch
 from sklearn.metrics import balanced_accuracy_score
 
 from scripts import config as C
-from scripts.datasets import ISIC2019_CONDITIONS, build_isic2019_loaders
+from scripts.datasets import ISIC2019_CONDITIONS, build_isic2019_loaders, isic2019_paths
 from scripts.metrics import (DEMO_PRESETS, compute_multi_demo_metrics, demos_for_dataset,
                              per_class_tpr)
 from scripts.models import build_backbone
@@ -39,7 +39,7 @@ def build_loaders(cfg):
         num_workers=d["num_workers"], train_shuffle=cfg["train"]["shuffle"],
         sampler=cfg["sampler"], sampler_attr=sampler_col, seed=cfg["seed"],
         image_size=d["image_size"], crop_size=d["crop_size"],
-        paper_repo=d["paper_repo"] or os.environ.get("GIM_REPO"))
+        paper_repo=d["paper_repo"] or os.environ.get("GIM_REPO"), **isic2019_paths(d["root"]))
 
 
 def build_model(cfg, pretrained=None):

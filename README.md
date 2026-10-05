@@ -101,6 +101,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | key | values |
 |---|---|
 | `data.dataset` | `isic2019` |
+| `data.root` | ISIC 2019 folder with the split CSVs, `ISIC_2019_Training_Input/`, `ISIC_2019_Test_Input/` and `ISIC_2019_test_clean.csv` |
 | `data.split` | `paper` (60/20/20: val, test, hold_out_test_set) or `lesion8020` (80/20 by lesion: val, hold_out_test_set as the test set) |
 | `select` | axis -> group, e.g. `{sex: Male, age: Young}`. Each axis gets `best_<axis>` (best val BAcc of that group). Only these axes are logged. |
 | `sampler` | `none`, `class` (inverse class frequency) or `group` (inverse frequency of `sampler_attr`) |
