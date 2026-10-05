@@ -14,8 +14,8 @@ Two conditions (both stratified on class_id only; age and sex are not used):
 
   --split_by lesion  Train/val 80/20 by lesion_id: for each class, a seeded
                      random 20% of its lesion IDs go to val, so all images of one
-                     lesion stay in one split. A row with no lesion_id is its own
-                     lesion (change with --no_lesion_id train|drop).
+                     lesion stay in one split. Rows with no lesion_id all go to
+                     train (change with --no_lesion_id own|drop).
                      No test split (you have a separate test set).
                      Rows with a missing attribute are removed BEFORE the split.
                      Rows are saved in a seeded random order.
@@ -103,7 +103,7 @@ def split_by_image(df, seed):
 
 
 def lesion_groups(df):
-    """Lesion key per row. A row with no lesion_id is its own lesion ("I:<image>")."""
+    """Lesion key per row (a row with no lesion_id gets the key "I:<image>")."""
     if "lesion_id" not in df.columns:
         sys.exit("[error] --split_by lesion needs a lesion_id column")
     lid = df["lesion_id"].astype("string").str.strip()
@@ -112,13 +112,13 @@ def lesion_groups(df):
     return group, has
 
 
-def split_by_lesion(df, seed, val_frac, no_lesion_id="own"):
+def split_by_lesion(df, seed, val_frac, no_lesion_id="train"):
     """For each class, put a seeded random val_frac of its lesion IDs in val.
 
     A lesion goes to the class of most of its images (ties: smaller class_id),
     so all images of one lesion are in the same split.
-    no_lesion_id: "own"   -> a row with no lesion_id is a lesion of one image
-                  "train" -> rows with no lesion_id all go to train
+    no_lesion_id: "train" -> rows with no lesion_id all go to train (default)
+                  "own"   -> a row with no lesion_id is a lesion of one image
                   "drop"  -> rows with no lesion_id are not used
     """
     group, has = lesion_groups(df)
@@ -188,9 +188,9 @@ def main():
     ap.add_argument("--val_frac", type=float, default=0.2, help="lesion split only")
     ap.add_argument("--attrs", nargs="+", default=["sex_binary", "age_binary"],
                     help="rows with a missing value (NaN or -1) in any of these are removed")
-    ap.add_argument("--no_lesion_id", choices=["own", "train", "drop"], default="own",
-                    help="lesion split only: rows with no lesion_id are their own lesion "
-                         "(own), all go to train (train), or are not used (drop)")
+    ap.add_argument("--no_lesion_id", choices=["own", "train", "drop"], default="train",
+                    help="lesion split only: rows with no lesion_id all go to train (train), "
+                         "are each their own lesion (own), or are not used (drop)")
     ap.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()
 
