@@ -46,6 +46,7 @@ Done:
       models by val Male BAcc and val Young BAcc, plus the last epoch (PR #4, #5).
 - [x] YAML configs, with `train.py` and `test.py` in place of `ISIC_2019/baseline.py`,
       and a sampler option (none, class or group) (PR #7).
+- [x] Class-sampler baseline configs for both splits.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -118,6 +119,10 @@ Configs:
 - `configs/isic2019/baseline_paper.yaml`: paper training settings on the paper split
   (batch 256 and a shuffled train loader are ours).
 - `configs/isic2019/baseline_lesion8020.yaml`: the same on the lesion split.
+- `configs/isic2019/baseline_classsampler_paper.yaml` and
+  `configs/isic2019/baseline_classsampler_lesion8020.yaml`: the same baselines with
+  `sampler: class` (WeightedRandomSampler, inverse class frequency, with replacement;
+  one epoch draws as many images as the train set has). The sampler replaces the shuffle.
 
 ## References
 

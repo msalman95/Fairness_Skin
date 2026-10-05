@@ -1,0 +1,52 @@
+# Vanilla baseline + class-balanced sampler, on the ISIC 2019 "paper" split (60/20/20, seed 4242).
+# Training settings of the paper code (configs/pre_train_isic.yaml + run_pretraining.py),
+# except batch size 256 (paper 1024) and a WeightedRandomSampler with inverse class
+# frequency weights (paper: no sampler, no shuffle). Same as baseline_paper.yaml otherwise.
+# Run:  python train.py --config configs/isic2019/baseline_classsampler_paper.yaml --seed 42
+#       python test.py  --config configs/isic2019/baseline_classsampler_paper.yaml --seed 42
+
+name: baseline_classsampler_paper  # output folder: outputs/<dataset>/<split>/<name>/
+method: Vanilla
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: isic2019            # only isic2019 for now
+  root: /local/scratch/datasets/Medical/ISIC2019   # split CSVs, image folders, hold-out CSV
+  split: paper                 # paper (val + test + hold_out_test_set) | lesion8020 (val + hold_out_test_set)
+  num_classes: 8
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  sex: Male
+  age: Young
+
+sampler: class                 # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: sex              # axis for sampler: group (also the dataset's "sensitive" key)
+
+model:
+  arch: resnet18               # resnet18 | vgg11_bn
+  pretrained: true             # ImageNet (torchvision IMAGENET1K_V1)
+
+train:
+  epochs: 200
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  scheduler:
+    name: step                 # StepLR, stepped once per epoch
+    step_size: 160
+    gamma: 0.1
+
+metrics:
+  save_per_class_tpr: false    # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
+
+output_root: outputs
