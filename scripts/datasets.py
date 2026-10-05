@@ -8,7 +8,7 @@ ISIC 2019 reads fixed split CSVs made one time by make_isic2019_splits.py
                     (same calls as isic2019_holdout_score_v2 in the paper code)
                     on all rows, then rows with a missing sex/age removed
     "lesion8020" -> isic2019_lesion_8020_s4242_{train,val}.csv
-                    80/20 train/val, grouped by lesion_id, stratified on class_id
+                    80/20 train/val: per class, 20% of its lesion IDs go to val
                     (rows with a missing sex/age removed before the split)
 
 Both conditions also give "hold_out_test_set": the separate ISIC 2019 test

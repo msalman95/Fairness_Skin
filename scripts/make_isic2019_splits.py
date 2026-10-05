@@ -12,9 +12,10 @@ Two conditions (both stratified on class_id only; age and sex are not used):
                      each kept image is in the same part as in the paper split.
                      Files: isic2019_paper_image_s4242_{train,val,test}.csv
 
-  --split_by lesion  Train/val 80/20 grouped by lesion_id (images of one lesion
-                     stay together; an image with no lesion_id is its own group).
-                     StratifiedGroupKFold(5) on class_id, fold 0 = val.
+  --split_by lesion  Train/val 80/20 by lesion_id: for each class, a seeded
+                     random 20% of its lesion IDs go to val, so all images of one
+                     lesion stay in one split. A row with no lesion_id is its own
+                     lesion (change with --no_lesion_id train|drop).
                      No test split (you have a separate test set).
                      Rows with a missing attribute are removed BEFORE the split.
                      Rows are saved in a seeded random order.
@@ -102,37 +103,59 @@ def split_by_image(df, seed):
 
 
 def lesion_groups(df):
+    """Lesion key per row. A row with no lesion_id is its own lesion ("I:<image>")."""
     if "lesion_id" not in df.columns:
         sys.exit("[error] --split_by lesion needs a lesion_id column")
     lid = df["lesion_id"].astype("string").str.strip()
-    has = lid.notna() & (lid != "")
+    has = (lid.notna() & (lid != "")).to_numpy()
     group = np.where(has, "L:" + lid.fillna(""), "I:" + df["image"])
+    return group, has
+
+
+def split_by_lesion(df, seed, val_frac, no_lesion_id="own"):
+    """For each class, put a seeded random val_frac of its lesion IDs in val.
+
+    A lesion goes to the class of most of its images (ties: smaller class_id),
+    so all images of one lesion are in the same split.
+    no_lesion_id: "own"   -> a row with no lesion_id is a lesion of one image
+                  "train" -> rows with no lesion_id all go to train
+                  "drop"  -> rows with no lesion_id are not used
+    """
+    group, has = lesion_groups(df)
+    df = df.assign(group_id=group)
     info = {"rows_with_lesion_id": int(has.sum()),
             "rows_without_lesion_id": int((~has).sum()),
-            "unique_lesion_ids": int(lid[has].nunique()),
-            "groups": int(pd.Series(group).nunique())}
-    mixed = pd.Series(df["class_id"].values).groupby(group).nunique()
-    info["groups_with_more_than_one_class"] = int((mixed > 1).sum())
-    if info["groups_with_more_than_one_class"]:
-        print(f"[warn] {info['groups_with_more_than_one_class']} lesion ids have more than one class_id")
-    return group, info
+            "unique_lesion_ids": int(pd.Series(group[has]).nunique()),
+            "no_lesion_id": no_lesion_id}
+    if no_lesion_id == "drop":
+        df = df[has]
+    split_df = df if no_lesion_id != "train" else df[has]
 
+    counts = split_df.groupby(["group_id", "class_id"]).size().reset_index(name="n")
+    counts = counts.sort_values(["group_id", "n", "class_id"], ascending=[True, False, True])
+    lesion_class = counts.drop_duplicates("group_id").set_index("group_id")["class_id"]
+    n_cls = split_df.groupby("group_id")["class_id"].nunique()
+    info["lesions_with_more_than_one_class"] = int((n_cls > 1).sum())
+    if info["lesions_with_more_than_one_class"]:
+        print(f"[warn] {info['lesions_with_more_than_one_class']} lesion ids have more than one "
+              f"class_id; each goes to the class of most of its images")
 
-def split_by_lesion(df, seed, val_frac):
-    from sklearn.model_selection import StratifiedGroupKFold
-    n_splits = int(round(1 / val_frac))
-    group, info = lesion_groups(df)
-    sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
-    _, val_idx = next(sgkf.split(df, df["class_id"], groups=group))
-    is_val = np.zeros(len(df), bool)
-    is_val[val_idx] = True
-    df = df.assign(group_id=group)
+    rng = np.random.RandomState(seed)
+    val_groups, per_class = set(), {}
+    for c in sorted(lesion_class.unique()):
+        lesions = np.sort(lesion_class.index[lesion_class == c].to_numpy())
+        n_val = int(round(val_frac * len(lesions)))
+        val_groups.update(rng.permutation(lesions)[:n_val])
+        per_class[int(c)] = {"lesions": len(lesions), "val_lesions": n_val}
+    info["lesions_per_class"] = per_class
+
+    is_val = df["group_id"].isin(val_groups).to_numpy()
     # Random (seeded) row order, as train_test_split gives in the paper split;
     # else a loader with no shuffle would see one class per batch.
     out = {"train": df[~is_val].sample(frac=1, random_state=seed),
            "val": df[is_val].sample(frac=1, random_state=seed)}
     tr, va = set(out["train"]["group_id"]), set(out["val"]["group_id"])
-    assert not tr & va, "lesion leak: a group is in train and val"
+    assert not tr & va, "lesion leak: a lesion is in train and val"
     return out, info
 
 
@@ -165,6 +188,9 @@ def main():
     ap.add_argument("--val_frac", type=float, default=0.2, help="lesion split only")
     ap.add_argument("--attrs", nargs="+", default=["sex_binary", "age_binary"],
                     help="rows with a missing value (NaN or -1) in any of these are removed")
+    ap.add_argument("--no_lesion_id", choices=["own", "train", "drop"], default="own",
+                    help="lesion split only: rows with no lesion_id are their own lesion "
+                         "(own), all go to train (train), or are not used (drop)")
     ap.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()
 
@@ -189,7 +215,8 @@ def main():
         parts = {s: p[~p.index.isin(excluded.index)] for s, p in parts.items()}
     else:
         removed = None
-        parts, info = split_by_lesion(df[~miss].reset_index(drop=True), a.seed, a.val_frac)
+        parts, info = split_by_lesion(df[~miss].reset_index(drop=True), a.seed, a.val_frac,
+                                      a.no_lesion_id)
         print("[info] lesion groups:", info)
     if removed is not None:
         print("[info] rows removed per split:", removed)
