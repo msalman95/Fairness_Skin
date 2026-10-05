@@ -10,6 +10,21 @@ DEMO_PRESETS = {
     "sex":        {0: "Female", 1: "Male"},
 }
 
+# dataset -> {demo axis: csv column}. ISIC 2019 reports both age and sex.
+DATASET_DEMOS = {
+    "isic2019":       {"age": "age_binary", "sex": "sex_binary"},
+    "fitzpatrick17k": {"skin_color": "skin_color_binary"},
+}
+
+def demos_for_dataset(dataset):
+    """Demographic axes (name -> column) to report for a dataset; ISIC* -> age + sex."""
+    key = dataset.lower().replace("-", "").replace("_", "")
+    if key.startswith("isic"):
+        return dict(DATASET_DEMOS["isic2019"])
+    if key.startswith("fitzpatrick"):
+        return dict(DATASET_DEMOS["fitzpatrick17k"])
+    raise KeyError(f"no demographic axes registered for dataset '{dataset}'")
+
 # ---------------- FairMoE metric primitives (kept as the contract) ----------------
 def _round4(v, nd=4):
     """Round a metric to nd decimals, leaving NaN as NaN."""
@@ -37,6 +52,8 @@ def _prf_divide(numerator, denominator, zero_division=0):
     return result
 
 def compute_fairness_metrics(label_list, y_pred_list, group_list, zero_division=0, num_classes=None):
+    """Gap metrics between group 0 and group 1 only. Any other group value (-1 = missing
+    age/sex) is left out of both groups, so it does not change DP / EqOpp / EqOdds."""
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list); group_list = np.asarray(group_list)
     if num_classes is None:
         num_classes = int(max(label_list.max(), y_pred_list.max()) + 1)
@@ -55,7 +72,6 @@ def compute_fairness_metrics(label_list, y_pred_list, group_list, zero_division=
         'DP_abs': np.sum(np.abs(dp)), 'EqOpp0_abs': np.average(np.abs(TNR1 - TNR2)),
         'EqOpp1_abs': np.average(np.abs(TPR1 - TPR2)),
         'EqOdds_abs': np.abs((TPR1 - TPR2) + (FPR1 - FPR2)).mean() / 2,
-        'EqOdds_abs_sep': (np.abs(TPR1 - TPR2) + np.abs(FPR1 - FPR2)).mean()/2
     }
     return {k: _round4(v) for k, v in out.items()}
 
@@ -107,6 +123,75 @@ def compute_all_metrics(label_list, y_pred_list, group_list, num_classes=None,
 
     out.update(compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes=num_classes))
     return {k: _round4(v) for k, v in out.items()}
+
+# ---------------- several demographic axes at once (e.g. ISIC: age + sex) ----------------
+def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes=None, group_names=None):
+    """Overall metrics once, then per-group + fairness metrics for each axis in `groups`.
+
+    groups      : {demo_name: group array}, e.g. {"age": age_binary, "sex": sex_binary}.
+                  Values other than the two group ids (e.g. -1 = missing) count in the overall
+                  metrics but in no group.
+    group_names : optional {demo_name: {gval: name}}; falls back to DEMO_PRESETS.
+    Overall keys are unprefixed ("Accuracy", "F1_score", ...); per-axis keys are prefixed
+    with the axis ("age/EqOpp1_abs", "sex/Female_accuracy", ...).
+    """
+    label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list)
+    if num_classes is None:
+        num_classes = int(max(label_list.max(), y_pred_list.max()) + 1)
+    overall = ("Accuracy", "Balanced_accuracy", "Precision", "Recall", "F1_score")
+    out = {}
+    for demo_name, group_list in groups.items():
+        gn = (group_names or {}).get(demo_name)
+        m = compute_all_metrics(label_list, y_pred_list, group_list, num_classes=num_classes,
+                                demo_name=demo_name, group_names=gn)
+        for k, v in m.items():
+            if k in overall:
+                out[k] = v
+            else:
+                out[f"{demo_name}/{k}"] = v
+        # samples in neither group (e.g. -1 = missing): in overall metrics, out of the gaps
+        out[f"{demo_name}/n_excluded"] = int((~np.isin(np.asarray(group_list), list(
+            (gn or DEMO_PRESETS.get(demo_name, {0: "Group0", 1: "Group1"})).keys()))).sum())
+    return out
+
+# ---------------- per-class TPR (recall) for each group of each axis ----------------
+def per_class_tpr(label_list, y_pred_list, groups, num_classes, group_names=None, zero_division=0):
+    """TPR of every class inside every group: {demo: {group_name: {"tpr": [...], "support": [...]}}}.
+
+    `support` is the number of true samples of the class in that group. A class with no
+    true samples in a group gets TPR = NaN (saved as null), not `zero_division`, so that
+    empty cells are not read as 0 recall.
+    """
+    label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list)
+    out = {}
+    for demo_name, group_list in groups.items():
+        group_list = np.asarray(group_list)
+        names = (group_names or {}).get(demo_name) or DEMO_PRESETS.get(demo_name, {0: "Group0", 1: "Group1"})
+        out[demo_name] = {}
+        for gval, gname in names.items():
+            m = group_list == gval
+            _, fn, tp, _ = get_cm_values(label_list[m], y_pred_list[m], num_classes)
+            support = tp + fn
+            tpr = np.where(support > 0, tp / np.maximum(support, 1), np.nan)
+            out[demo_name][gname] = {"tpr": [_round4(v) for v in tpr],
+                                     "support": [int(v) for v in support]}
+    return out
+
+def save_per_class_tpr(tpr_dict, path, **meta):
+    """Append one JSONL row {meta..., "per_class_tpr": tpr_dict}; NaN -> null."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    def clean(o):
+        if isinstance(o, dict):
+            return {k: clean(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [clean(v) for v in o]
+        if isinstance(o, float) and np.isnan(o):
+            return None
+        return o
+    row = {**meta, "per_class_tpr": clean(tpr_dict)}
+    with open(path, "a") as f:
+        f.write(json.dumps(row) + "\n")
+    return row
 
 # ---------------- save one row to a JSONL log (dataset/demo/epoch/seed tagged) ----------------
 def save_metrics(metric_dict, path, **meta):

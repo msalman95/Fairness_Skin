@@ -6,7 +6,8 @@ from tqdm import tqdm
 
 from scripts.datasets import ISIC2019Dataset, default_transform, make_weighted_sampler
 from scripts.models import build_backbone
-from scripts.metrics import compute_all_metrics, save_metrics
+from scripts.metrics import (compute_multi_demo_metrics, demos_for_dataset, per_class_tpr,
+                             save_metrics, save_per_class_tpr)
 
 # ---------------- config ----------------
 SPLIT_DIR      = "/local/scratch/datasets/Medical/ISIC2019/"
@@ -18,8 +19,10 @@ SEED           = 46                 # <-- change to 43,44,45,46 and rerun (one s
 OUT_DIR        = "isic2019_8cls/Vanilla/"
 RUN_NAME       = f"Vanilla_seed{SEED}"
 NUM_CLASSES    = 8
-DEMO           = "age"
-SENSITIVE      = "age_binary"
+DATASET        = "isic2019"
+SENSITIVE      = "age_binary"         # axis used by the dataset's "sensitive" key
+DEMOS          = demos_for_dataset(DATASET)   # ISIC -> {"age": "age_binary", "sex": "sex_binary"}
+SAVE_PER_CLASS_TPR = False          # True -> also log per-class TPR per group to *_per_class_tpr.txt
 ARCH           = "resnet18"
 EPOCHS         = 200
 LR             = 1e-4
@@ -65,16 +68,23 @@ def train_one_epoch(net, loader, optimizer, criterion, epoch):
 @torch.no_grad()
 def evaluate(net, loader):
     net.eval()
-    P, L, G = [], [], []
+    P, L, G = [], [], {d: [] for d in DEMOS}
     for batch in loader:
         img = batch["image"].to(DEVICE)
-        P.append(net(img).argmax(1).cpu()); L.append(batch["class_id"]); G.append(batch["sensitive"])
-    pred = torch.cat(P).numpy(); lab = torch.cat(L).numpy(); grp = torch.cat(G).numpy()
-    return compute_all_metrics(lab, pred, grp, num_classes=NUM_CLASSES, demo_name=DEMO)
+        P.append(net(img).argmax(1).cpu()); L.append(batch["class_id"])
+        for d, col in DEMOS.items():
+            G[d].append(batch[col])
+    pred = torch.cat(P).numpy(); lab = torch.cat(L).numpy()
+    groups = {d: torch.cat(g).numpy() for d, g in G.items()}
+    m = compute_multi_demo_metrics(lab, pred, groups, num_classes=NUM_CLASSES)
+    tpr = per_class_tpr(lab, pred, groups, NUM_CLASSES) if SAVE_PER_CLASS_TPR else None
+    return m, tpr
 
 PRINT_KEYS = [("acc", "Accuracy"), ("BAcc", "Balanced_accuracy"), ("P", "Precision"),
-              ("R", "Recall"), ("F1", "F1_score"), ("EOpp0a", "EqOpp0_abs"),
-              ("EOpp1a", "EqOpp1_abs"), ("EOddsa", "EqOdds_abs")]
+              ("R", "Recall"), ("F1", "F1_score")]
+for _d in DEMOS:
+    PRINT_KEYS += [(f"{_d}:EOpp0a", f"{_d}/EqOpp0_abs"), (f"{_d}:EOpp1a", f"{_d}/EqOpp1_abs"),
+                   (f"{_d}:EOddsa", f"{_d}/EqOdds_abs")]
 
 def fmt(m):
     return " ".join(f"{tag} {m[k]:.4f}" for tag, k in PRINT_KEYS)
@@ -83,6 +93,7 @@ def main():
     seed_everything(SEED)
     os.makedirs(OUT_DIR, exist_ok=True)
     log_path = os.path.join(OUT_DIR, f"{RUN_NAME}.txt")
+    tpr_path = os.path.join(OUT_DIR, f"{RUN_NAME}_per_class_tpr.txt")
 
     train_df, val_df, test_df = load_split()
     assert train_df.class_id.nunique() == NUM_CLASSES, "split is missing classes"
@@ -100,14 +111,16 @@ def main():
     best_sel = -1.0
     for epoch in range(EPOCHS):
         train_loss = train_one_epoch(net, train_loader, optimizer, criterion, epoch)
-        val_m  = evaluate(net, val_loader)
-        test_m = evaluate(net, test_loader)
+        val_m,  val_tpr  = evaluate(net, val_loader)
+        test_m, test_tpr = evaluate(net, test_loader)
 
         combined = {f"val/{k}": v for k, v in val_m.items()}
         combined.update({f"test/{k}": v for k, v in test_m.items()})
-        meta = dict(dataset="isic2019", demo=DEMO, method="Vanilla",
+        meta = dict(dataset=DATASET, demo="+".join(DEMOS), method="Vanilla",
                     num_classes=NUM_CLASSES, split=SPLIT_PREFIX, seed=SEED, epoch=epoch)
         save_metrics(combined, log_path, **meta)
+        if SAVE_PER_CLASS_TPR:
+            save_per_class_tpr({"val": val_tpr, "test": test_tpr}, tpr_path, **meta)
 
         sel = val_m["F1_score"]
         torch.save(net.state_dict(), os.path.join(OUT_DIR, f"last_seed{SEED}.pth"))
