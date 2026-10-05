@@ -1,0 +1,118 @@
+"""Read and check a YAML experiment config (configs/<dataset>/<name>.yaml).
+
+Each config is complete by itself (no inheritance). A missing or unknown key
+stops the run, so a typo cannot fall back to a silent default.
+"""
+import argparse
+import copy
+import os
+
+import yaml
+
+from scripts.datasets import ISIC2019_CONDITIONS
+from scripts.metrics import DEMO_PRESETS, demos_for_dataset
+
+# Expected keys. A dict value is a nested section; None is a leaf.
+SCHEMA = {
+    "name": None, "method": None, "seed": None, "device": None,
+    "data": {"dataset": None, "split": None, "num_classes": None, "image_size": None,
+             "crop_size": None, "num_workers": None, "paper_repo": None},
+    "select": None,
+    "sampler": None, "sampler_attr": None,
+    "model": {"arch": None, "pretrained": None},
+    "train": {"epochs": None, "batch_size": None, "shuffle": None,
+              "optimizer": {"name": None, "lr": None, "weight_decay": None},
+              "scheduler": {"name": None, "step_size": None, "gamma": None}},
+    "metrics": {"save_per_class_tpr": None, "skip_empty_classes": None},
+    "output_root": None,
+}
+SAMPLERS = ("none", "class", "group")
+
+
+def _check_keys(cfg, schema, where="config"):
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{where} must be a mapping")
+    missing = set(schema) - set(cfg)
+    unknown = set(cfg) - set(schema)
+    if missing or unknown:
+        raise ValueError(f"{where}: missing keys {sorted(missing)}, unknown keys {sorted(unknown)}")
+    for k, sub in schema.items():
+        if sub is not None:
+            _check_keys(cfg[k], sub, f"{where}.{k}")
+
+
+def _set(cfg, dotted, value):
+    """--set train.epochs=1 -> cfg["train"]["epochs"] = 1 (value parsed as YAML)."""
+    *path, last = dotted.split(".")
+    node = cfg
+    for p in path:
+        node = node[p]
+    if last not in node:
+        raise KeyError(f"--set: unknown key '{dotted}'")
+    node[last] = yaml.safe_load(value)
+
+
+def validate(cfg):
+    _check_keys(cfg, SCHEMA)
+    d = cfg["data"]
+    demos = demos_for_dataset(d["dataset"])       # also stops on an unknown dataset
+    if d["split"] not in ISIC2019_CONDITIONS:
+        raise ValueError(f"data.split must be one of {list(ISIC2019_CONDITIONS)}, got {d['split']!r}")
+    if not isinstance(cfg["select"], dict) or not cfg["select"]:
+        raise ValueError("select: give at least one axis, e.g. {sex: Male}")
+    for axis, group in cfg["select"].items():
+        if axis not in demos:
+            raise ValueError(f"select: axis '{axis}' not in {list(demos)} for {d['dataset']}")
+        if group not in DEMO_PRESETS[axis].values():
+            raise ValueError(f"select: group '{group}' not in {list(DEMO_PRESETS[axis].values())}")
+    if cfg["sampler"] not in SAMPLERS:
+        raise ValueError(f"sampler must be one of {SAMPLERS}, got {cfg['sampler']!r}")
+    if cfg["sampler_attr"] not in demos:
+        raise ValueError(f"sampler_attr '{cfg['sampler_attr']}' not in {list(demos)}")
+    # PyYAML reads "1e-4" (no dot) as a string; make the numbers numbers.
+    opt, sch = cfg["train"]["optimizer"], cfg["train"]["scheduler"]
+    opt["lr"], opt["weight_decay"] = float(opt["lr"]), float(opt["weight_decay"])
+    sch["gamma"] = float(sch["gamma"])
+    return cfg
+
+
+def load_config(path, overrides=()):
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    cfg = copy.deepcopy(cfg)
+    for item in overrides:
+        key, sep, value = item.partition("=")
+        if not sep:
+            raise ValueError(f"--set expects key=value, got {item!r}")
+        _set(cfg, key, value)
+    return validate(cfg)
+
+
+def out_dir(cfg):
+    d = cfg["data"]
+    return os.path.join(cfg["output_root"], d["dataset"], d["split"], cfg["name"])
+
+
+def demos(cfg):
+    """Selected axes -> CSV column, e.g. {"sex": "sex_binary", "age": "age_binary"}."""
+    all_demos = demos_for_dataset(cfg["data"]["dataset"])
+    return {axis: all_demos[axis] for axis in cfg["select"]}
+
+
+def parser(description):
+    p = argparse.ArgumentParser(description=description)
+    p.add_argument("--config", required=True, help="YAML config, e.g. configs/isic2019/baseline_paper.yaml")
+    p.add_argument("--seed", type=int, help="overrides seed")
+    p.add_argument("--device", help="overrides device, e.g. cuda:0")
+    p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
+                   help="override any key, e.g. --set train.epochs=1 model.arch=vgg11_bn")
+    return p
+
+
+def from_args(args):
+    overrides = list(args.set)
+    if args.seed is not None:
+        overrides.append(f"seed={args.seed}")
+    if args.device is not None:
+        overrides.append(f"device={args.device}")
+    return load_config(args.config, overrides)

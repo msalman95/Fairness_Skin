@@ -42,8 +42,8 @@ NORM_STD = [1.0, 1.0, 1.0]
 
 
 def default_transform(image_size=128, crop_size=112, train=False):
-    """Simple augmentation, kept only because ISIC_2019/baseline.py imports it.
-    For the paper replication, use paper_transform()."""
+    """Simple augmentation (not used by train.py). For the paper replication,
+    use paper_transform()."""
     if train:
         return T.Compose([
             T.Resize(image_size),                          # shorter side -> image_size
@@ -314,7 +314,8 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
                            root=ISIC2019_ROOT, hold_out_test_set=True,
                            hold_out_csv=HOLD_OUT_TEST_CSV,
                            hold_out_image_dir=HOLD_OUT_TEST_IMAGE_DIR,
-                           train_shuffle=False, weighted_sampler=False, seed=4242,
+                           train_shuffle=False, sampler="none", sampler_attr="sex_binary",
+                           seed=4242,
                            image_size=128, crop_size=112, check_hash=True,
                            paper_repo=None):
     """DataLoaders for one condition, with the paper's augmentation on train.
@@ -325,12 +326,16 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
     train_shuffle=False matches isic2019_dataloader_score_v2 in the paper code:
     its train DataLoader has no shuffle and no sampler (the row order is the
     random order from train_test_split, the same in every epoch).
-    weighted_sampler=True uses inverse class frequency (overrides shuffle).
+    sampler: "none" | "class" (inverse class frequency, as get_weighted_sampler in
+    the paper code) | "group" (inverse frequency of sampler_attr, e.g. sex_binary).
+    A sampler overrides shuffle.
     paper_repo: local clone of the paper repo, for its AutoAugment and Cutout_v0
     (or set the GIM_REPO env var). Without it, stand-ins are used.
     """
     if condition not in ISIC2019_CONDITIONS:
         raise ValueError(f"condition must be one of {list(ISIC2019_CONDITIONS)}, got {condition!r}")
+    if sampler not in ("none", "class", "group"):
+        raise ValueError(f"sampler must be none | class | group, got {sampler!r}")
     _, splits = ISIC2019_CONDITIONS[condition]
     gen = torch.Generator().manual_seed(seed)
     kw = dict(num_workers=num_workers, pin_memory=torch.cuda.is_available(),
@@ -350,10 +355,10 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
             continue
         ds = ISIC2019Dataset(df=df, image_dir=image_dir, sensitive_attr=sensitive_attr,
                              transform=paper_transform(True, image_size, crop_size, paper_repo))
-        sampler = make_weighted_sampler(df, balance_by="class", seed=seed) \
-            if weighted_sampler else None
-        out[split] = DataLoader(ds, batch_size=batch_size, sampler=sampler,
-                                shuffle=train_shuffle and sampler is None,
+        smp = None if sampler == "none" else \
+            make_weighted_sampler(ds.df, balance_by=sampler, sensitive_col=sampler_attr, seed=seed)
+        out[split] = DataLoader(ds, batch_size=batch_size, sampler=smp,
+                                shuffle=train_shuffle and smp is None,
                                 generator=gen, **kw)
         out["train_df"] = ds.df
     if hold_out_test_set:
