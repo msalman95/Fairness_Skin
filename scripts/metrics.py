@@ -132,8 +132,9 @@ def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes=None
                   Values other than the two group ids (e.g. -1 = missing) count in the overall
                   metrics but in no group.
     group_names : optional {demo_name: {gval: name}}; falls back to DEMO_PRESETS.
-    Overall keys are unprefixed ("Accuracy", "F1_score", ...); per-axis keys are prefixed
-    with the axis ("age/EqOpp1_abs", "sex/Female_accuracy", ...).
+    Overall keys are unprefixed ("Accuracy", "F1_score", ...) and use all samples; per-axis
+    keys are prefixed with the axis ("age/EqOpp1_abs", "sex/Female_accuracy", ...).
+    "<axis>/Overall_*" are overall metrics on the rows with a valid group for that axis only.
     """
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list)
     if num_classes is None:
@@ -149,9 +150,17 @@ def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes=None
                 out[k] = v
             else:
                 out[f"{demo_name}/{k}"] = v
-        # samples in neither group (e.g. -1 = missing): in overall metrics, out of the gaps
-        out[f"{demo_name}/n_excluded"] = int((~np.isin(np.asarray(group_list), list(
-            (gn or DEMO_PRESETS.get(demo_name, {0: "Group0", 1: "Group1"})).keys()))).sum())
+        # samples in neither group (e.g. -1 = missing): in the unprefixed overall metrics, out of
+        # the gaps. "<demo>/Overall_*" uses only the valid rows, as the GIM reference code does.
+        valid = np.isin(np.asarray(group_list), list(
+            (gn or DEMO_PRESETS.get(demo_name, {0: "Group0", 1: "Group1"})).keys()))
+        out[f"{demo_name}/n_excluded"] = int((~valid).sum())
+        yt, yp = label_list[valid], y_pred_list[valid]
+        if yt.size:
+            out[f"{demo_name}/Overall_accuracy"]  = _round4(metrics.accuracy_score(yt, yp))
+            out[f"{demo_name}/Overall_precision"] = _round4(metrics.precision_score(yt, yp, average='macro', zero_division=0))
+            out[f"{demo_name}/Overall_recall"]    = _round4(metrics.recall_score(yt, yp, average='macro', zero_division=0))
+            out[f"{demo_name}/Overall_f1_score"]  = _round4(metrics.f1_score(yt, yp, average='macro', zero_division=0))
     return out
 
 # ---------------- per-class TPR (recall) for each group of each axis ----------------
