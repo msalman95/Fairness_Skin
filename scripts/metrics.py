@@ -31,6 +31,15 @@ def _round4(v, nd=4):
     v = float(v)
     return v if np.isnan(v) else round(v, nd)
 
+def _check_num_classes(label_list, y_pred_list, num_classes):
+    """num_classes comes from the main script (dataset-specific: ISIC 8, Fitzpatrick 3/9/114, ...),
+    not from the data, so a split that lacks a class still averages over all classes."""
+    if num_classes is None:
+        raise ValueError("num_classes is required; pass the dataset's total number of classes")
+    top = int(max(np.max(label_list), np.max(y_pred_list)))
+    if top >= num_classes:
+        raise ValueError(f"class id {top} found but num_classes={num_classes}")
+
 def get_cm_values(y_true, y_pred, num_classes):
     MCM = metrics.multilabel_confusion_matrix(y_true, y_pred, labels=range(num_classes))
     return MCM[:, 0, 0], MCM[:, 1, 0], MCM[:, 1, 1], MCM[:, 0, 1]   # tn, fn, tp, fp
@@ -51,12 +60,10 @@ def _prf_divide(numerator, denominator, zero_division=0):
     result[mask] = 0.0 if zero_division in [0] else 1.0
     return result
 
-def compute_fairness_metrics(label_list, y_pred_list, group_list, zero_division=0, num_classes=None):
-    """Gap metrics between group 0 and group 1 only. Any other group value (-1 = missing
-    age/sex) is left out of both groups, so it does not change DP / EqOpp / EqOdds."""
+def compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes, zero_division=0):
+    """Gap metrics between group 0 and group 1."""
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list); group_list = np.asarray(group_list)
-    if num_classes is None:
-        num_classes = int(max(label_list.max(), y_pred_list.max()) + 1)
+    _check_num_classes(label_list, y_pred_list, num_classes)
     keys = ['DP', 'EqOpp0', 'EqOpp1', 'EqOdds',
             'DP_abs', 'EqOpp0_abs', 'EqOpp1_abs', 'EqOdds_abs']
     if (group_list == 0).sum() == 0 or (group_list == 1).sum() == 0:
@@ -95,11 +102,10 @@ def cal_group_metrics(label_list, y_pred_list, group_list, demo_name="skin_color
     return out
 
 # ---------------- final aggregator: overall + per-group (+avg/diff) + fairness ----------------
-def compute_all_metrics(label_list, y_pred_list, group_list, num_classes=None,
+def compute_all_metrics(label_list, y_pred_list, group_list, num_classes,
                         demo_name="skin_color", group_names=None):
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list); group_list = np.asarray(group_list)
-    if num_classes is None:
-        num_classes = int(max(label_list.max(), y_pred_list.max()) + 1)
+    _check_num_classes(label_list, y_pred_list, num_classes)
 
     out = {
         "Accuracy":          metrics.accuracy_score(label_list, y_pred_list),
@@ -125,20 +131,16 @@ def compute_all_metrics(label_list, y_pred_list, group_list, num_classes=None,
     return {k: _round4(v) for k, v in out.items()}
 
 # ---------------- several demographic axes at once (e.g. ISIC: age + sex) ----------------
-def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes=None, group_names=None):
+def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes, group_names=None):
     """Overall metrics once, then per-group + fairness metrics for each axis in `groups`.
 
     groups      : {demo_name: group array}, e.g. {"age": age_binary, "sex": sex_binary}.
-                  Values other than the two group ids (e.g. -1 = missing) count in the overall
-                  metrics but in no group.
     group_names : optional {demo_name: {gval: name}}; falls back to DEMO_PRESETS.
-    Overall keys are unprefixed ("Accuracy", "F1_score", ...) and use all samples; per-axis
-    keys are prefixed with the axis ("age/EqOpp1_abs", "sex/Female_accuracy", ...).
-    "<axis>/Overall_*" are overall metrics on the rows with a valid group for that axis only.
+    Overall keys are unprefixed ("Accuracy", "F1_score", ...); per-axis keys are prefixed
+    with the axis ("age/EqOpp1_abs", "sex/Female_accuracy", ...).
     """
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list)
-    if num_classes is None:
-        num_classes = int(max(label_list.max(), y_pred_list.max()) + 1)
+    _check_num_classes(label_list, y_pred_list, num_classes)
     overall = ("Accuracy", "Balanced_accuracy", "Precision", "Recall", "F1_score")
     out = {}
     for demo_name, group_list in groups.items():
@@ -150,17 +152,6 @@ def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes=None
                 out[k] = v
             else:
                 out[f"{demo_name}/{k}"] = v
-        # samples in neither group (e.g. -1 = missing): in the unprefixed overall metrics, out of
-        # the gaps. "<demo>/Overall_*" uses only the valid rows, as the GIM reference code does.
-        valid = np.isin(np.asarray(group_list), list(
-            (gn or DEMO_PRESETS.get(demo_name, {0: "Group0", 1: "Group1"})).keys()))
-        out[f"{demo_name}/n_excluded"] = int((~valid).sum())
-        yt, yp = label_list[valid], y_pred_list[valid]
-        if yt.size:
-            out[f"{demo_name}/Overall_accuracy"]  = _round4(metrics.accuracy_score(yt, yp))
-            out[f"{demo_name}/Overall_precision"] = _round4(metrics.precision_score(yt, yp, average='macro', zero_division=0))
-            out[f"{demo_name}/Overall_recall"]    = _round4(metrics.recall_score(yt, yp, average='macro', zero_division=0))
-            out[f"{demo_name}/Overall_f1_score"]  = _round4(metrics.f1_score(yt, yp, average='macro', zero_division=0))
     return out
 
 # ---------------- per-class TPR (recall) for each group of each axis ----------------
@@ -172,6 +163,7 @@ def per_class_tpr(label_list, y_pred_list, groups, num_classes, group_names=None
     empty cells are not read as 0 recall.
     """
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list)
+    _check_num_classes(label_list, y_pred_list, num_classes)
     out = {}
     for demo_name, group_list in groups.items():
         group_list = np.asarray(group_list)
