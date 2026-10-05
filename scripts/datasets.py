@@ -6,8 +6,10 @@ ISIC 2019 reads fixed split CSVs made one time by make_isic2019_splits.py
     "paper"      -> isic2019_paper_image_s4242_{train,val,test}.csv
                     image level 60/20/20, stratified on class_id, seed 4242
                     (same calls as isic2019_holdout_score_v2 in the paper code)
+                    on all rows, then rows with a missing sex/age removed
     "lesion8020" -> isic2019_lesion_8020_s4242_{train,val}.csv
                     80/20 train/val, grouped by lesion_id, stratified on class_id
+                    (rows with a missing sex/age removed before the split)
 
 Both conditions also give "hold_out_test_set": the separate ISIC 2019 test
 set (its own CSV and image folder), which is never part of a split.
@@ -37,14 +39,6 @@ from torchvision.transforms import InterpolationMode
 # Paper code uses mean 0 / std 1 (setMean 0, setStd 1), i.e. only ToTensor's [0, 1] scaling.
 NORM_MEAN = [0.0, 0.0, 0.0]
 NORM_STD = [1.0, 1.0, 1.0]
-
-
-def _int_or(v, default=-1):
-    """int(v), or `default` when v is missing (NaN/None) or not a number."""
-    try:
-        return default if pd.isna(v) else int(v)
-    except (TypeError, ValueError):
-        return default
 
 
 def default_transform(image_size=128, crop_size=112, train=False):
@@ -81,7 +75,7 @@ def make_weighted_sampler(df, balance_by="class", class_col="class_id",
     train Dataset from), so weights align index-for-index.
     """
     df = df.reset_index(drop=True)
-    col = lambda c: df[c].fillna(-1).astype(str)     # missing attribute = its own group (-1)
+    col = lambda c: df[c].astype(str)
     if balance_by == "class":
         key = col(class_col)
     elif balance_by == "group":
@@ -210,6 +204,21 @@ def _image_list_hash(images):
     return hashlib.sha256("\n".join(sorted(map(str, images))).encode()).hexdigest()
 
 
+ISIC2019_ATTRS = ("sex_binary", "age_binary")   # sex: female 0, male 1
+
+
+def _check_attrs(df, path, attrs=ISIC2019_ATTRS):
+    """Stop if a sensitive attribute is missing (NaN or -1): some methods need it."""
+    for c in attrs:
+        if c not in df.columns:
+            raise ValueError(f"{path} has no column '{c}'")
+        v = pd.to_numeric(df[c], errors="coerce")
+        n = int((v.isna() | (v == -1)).sum())
+        if n:
+            raise ValueError(f"{path}: {n} rows have a missing '{c}'. Remove those rows "
+                             f"(make_isic2019_splits.py does this for the split CSVs).")
+
+
 def load_isic2019_split(condition, split, root=ISIC2019_ROOT, check_hash=True):
     """Read one split CSV. Row order is kept as saved.
     With check_hash, the image list must match <prefix>_manifest.json."""
@@ -220,6 +229,7 @@ def load_isic2019_split(condition, split, root=ISIC2019_ROOT, check_hash=True):
         raise ValueError(f"condition {condition!r} has splits {splits}, not {split!r}")
     path = os.path.join(root, f"{prefix}_{split}.csv")
     df = pd.read_csv(path)
+    _check_attrs(df, path)
     if check_hash:
         manifest = os.path.join(root, f"{prefix}_manifest.json")
         if not os.path.exists(manifest):
@@ -236,14 +246,16 @@ def load_hold_out_test_set(csv_path=HOLD_OUT_TEST_CSV):
     """Read the separate ISIC 2019 test set CSV (same columns as the split CSVs)."""
     if not os.path.exists(csv_path):
         raise FileNotFoundError(f"hold_out_test_set CSV not found: {csv_path}")
-    return pd.read_csv(csv_path)
+    df = pd.read_csv(csv_path)
+    _check_attrs(df, csv_path)
+    return df
 
 
 class ISIC2019Dataset(Dataset):
     """ISIC 2019 over a split CSV (image, class_id, age_binary, sex_binary, ...).
 
-    Pass either csv_path or a pre-sliced df. A missing age/sex value gives -1
-    (the paper split keeps those rows, as the paper code does).
+    Pass either csv_path or a pre-sliced df. The split CSVs have no missing
+    age/sex values (make_isic2019_splits.py removes those rows).
     """
     def __init__(self, csv_path=None, image_dir=None, df=None, transform=None,
                  sensitive_attr="sex_binary", image_ext=".jpg",
@@ -280,16 +292,15 @@ class ISIC2019Dataset(Dataset):
         return {
             "image": self.transform(img),
             "class_id": int(row["class_id"]),
-            "sensitive": _int_or(row[self.sensitive_attr]),   # the selected group axis
-            "age_binary": _int_or(row.get("age_binary")),
-            "sex_binary": _int_or(row.get("sex_binary")),
+            "sensitive": int(row[self.sensitive_attr]),   # the selected group axis
+            "age_binary": int(row.get("age_binary", -1)),
+            "sex_binary": int(row.get("sex_binary", -1)),
             "image_id": row["image"],
         }
 
     def cell_counts(self):
-        """(class_id x sensitive) counts, the joint-cell table. Missing -> -1."""
-        s = self.df[self.sensitive_attr].fillna(-1)
-        return self.df.groupby(["class_id", s]).size().unstack(fill_value=0)
+        """(class_id x sensitive) counts, the joint-cell table."""
+        return self.df.groupby(["class_id", self.sensitive_attr]).size().unstack(fill_value=0)
 
     def check_images(self):
         """One-time hygiene: report any rows whose image file is missing."""
