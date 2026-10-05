@@ -7,11 +7,12 @@ Source: https://github.com/Gracellgg/Group-Interference-Marking
 License: the source repo has NO license file. This copy is kept here so that
         this repo does not depend on a clone of the paper repo.
 
-Copied: the AutoAugment ops, apply_policy, AutoAugment and Cutout_v0.
-Not copied: the unused 'Cutout' op (cutout()), which AutoAugment never calls.
+Copied: the ops the CIFAR-10 policy uses, apply_policy, AutoAugment and Cutout_v0.
+Not copied: shear_x and cutout(), which the policy never calls.
 Changed: ndimage.interpolation.affine_transform -> ndimage.affine_transform
         (the same function; the old namespace is deprecated and is removed in
-        SciPy 2.0). Nothing else is changed.
+        SciPy 2.0); Cutout_v0 docstring says PIL image (as used), not Tensor;
+        commented-out lines removed. The code is otherwise unchanged.
 
 Methods: AutoAugment, Cubuk et al., CVPR 2019 (arXiv:1805.09501);
          Cutout, DeVries and Taylor, 2017 (arXiv:1708.04552).
@@ -29,24 +30,6 @@ def transform_matrix_offset_center(matrix, x, y):
     reset_matrix = np.array([[1, 0, -o_x], [0, 1, -o_y], [0, 0, 1]])
     transform_matrix = offset_matrix @ matrix @ reset_matrix
     return transform_matrix
-
-def shear_x(img, magnitude):
-    img = np.array(img)
-    magnitudes = np.linspace(-0.3, 0.3, 11)
-
-    transform_matrix = np.array([[1, random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]), 0],
-                                 [0, 1, 0],
-                                 [0, 0, 1]])
-    transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
-    affine_matrix = transform_matrix[:2, :2]
-    offset = transform_matrix[:2, 2]
-    img = np.stack([ndimage.affine_transform(
-                    img[:, :, c],
-                    affine_matrix,
-                    offset) for c in range(img.shape[2])], axis=2)
-    img = Image.fromarray(img)
-    return img
-
 
 def shear_y(img, magnitude):
     img = np.array(img)
@@ -171,7 +154,6 @@ def sharpness(img, magnitude):
     return img
 
 operations = {
-    'ShearX': lambda img, magnitude: shear_x(img, magnitude),
     'ShearY': lambda img, magnitude: shear_y(img, magnitude),
     'TranslateX': lambda img, magnitude: translate_x(img, magnitude),
     'TranslateY': lambda img, magnitude: translate_y(img, magnitude),
@@ -241,12 +223,11 @@ class Cutout_v0(object):
     def __call__(self, img):
         """
         Args:
-            img (Tensor): Tensor image of size (C, H, W).
+            img (PIL Image): RGB image.
         Returns:
-            Tensor: Image with n_holes of dimension length x length cut out of it.
+            PIL Image: Image with n_holes of dimension length x length cut out of it.
         """
         img = np.array(img)
-        #print(img.shape)
         h = img.shape[0]
         w = img.shape[1]
 
@@ -263,8 +244,6 @@ class Cutout_v0(object):
 
             mask[y1: y2, x1: x2] = 0.
 
-        #mask = torch.from_numpy(mask)
-        #mask = mask.expand_as(img)
         img = img * np.expand_dims(mask,axis=2)
         img = Image.fromarray(img)
         return img
