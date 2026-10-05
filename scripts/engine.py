@@ -1,5 +1,5 @@
 """Code shared by train.py and test.py: loaders, model, evaluation, logging."""
-import os, random, warnings
+import random, warnings
 
 import numpy as np, torch
 from sklearn.metrics import balanced_accuracy_score
@@ -38,8 +38,7 @@ def build_loaders(cfg):
         d["split"], sensitive_attr=sampler_col, batch_size=cfg["train"]["batch_size"],
         num_workers=d["num_workers"], train_shuffle=cfg["train"]["shuffle"],
         sampler=cfg["sampler"], sampler_attr=sampler_col, seed=cfg["seed"],
-        image_size=d["image_size"], crop_size=d["crop_size"],
-        paper_repo=d["paper_repo"] or os.environ.get("GIM_REPO"), **isic2019_paths(d["root"]))
+        image_size=d["image_size"], crop_size=d["crop_size"], **isic2019_paths(d["root"]))
 
 
 def build_model(cfg, pretrained=None):

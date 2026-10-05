@@ -16,7 +16,7 @@ from scripts.metrics import DEMO_PRESETS, demos_for_dataset
 SCHEMA = {
     "name": None, "method": None, "seed": None, "device": None,
     "data": {"dataset": None, "root": None, "split": None, "num_classes": None, "image_size": None,
-             "crop_size": None, "num_workers": None, "paper_repo": None},
+             "crop_size": None, "num_workers": None},
     "select": None,
     "sampler": None, "sampler_attr": None,
     "model": {"arch": None, "pretrained": None},
