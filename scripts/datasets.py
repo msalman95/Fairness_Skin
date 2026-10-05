@@ -1,4 +1,4 @@
-"""Datasets, transforms and samplers for ISIC 2019 and Fitzpatrick17k.
+"""ISIC 2019 dataset, transforms and samplers.
 
 ISIC 2019 reads fixed split CSVs made one time by make_isic2019_splits.py
 (no split is made at train time). Two conditions:
@@ -9,9 +9,14 @@ ISIC 2019 reads fixed split CSVs made one time by make_isic2019_splits.py
     "lesion8020" -> isic2019_lesion_8020_s4242_{train,val}.csv
                     80/20 train/val, grouped by lesion_id, stratified on class_id
 
+Both conditions also give "hold_out_test_set": the separate ISIC 2019 test
+set (its own CSV and image folder), which is never part of a split.
+
 Quick use:
-    loaders = build_isic2019_loaders("paper", image_dir=".../ISIC_2019_Training_Input")
-    loaders["train"], loaders["val"], loaders["test"]
+    loaders = build_isic2019_loaders("paper")
+    loaders["train"], loaders["val"], loaders["test"], loaders["hold_out_test_set"]
+    loaders = build_isic2019_loaders("lesion8020")
+    loaders["train"], loaders["val"], loaders["hold_out_test_set"]
 """
 import hashlib
 import json
@@ -41,8 +46,8 @@ def _int_or(v, default=-1):
 
 
 def default_transform(image_size=128, crop_size=112, train=False):
-    """Simple augmentation (used by Fitzpatrick17k and the old ISIC baseline).
-    For the ISIC 2019 paper replication, use paper_transform()."""
+    """Simple augmentation, kept only because ISIC_2019/baseline.py imports it.
+    For the paper replication, use paper_transform()."""
     if train:
         return T.Compose([
             T.Resize(image_size),                          # shorter side -> image_size
@@ -107,6 +112,9 @@ def seed_worker(worker_id):
 # ======================================================================
 
 ISIC2019_ROOT = "/local/scratch/datasets/Medical/ISIC2019"
+ISIC2019_TRAIN_IMAGE_DIR = os.path.join(ISIC2019_ROOT, "ISIC_2019_Training_Input")
+HOLD_OUT_TEST_CSV = os.path.join(ISIC2019_ROOT, "ISIC_2019_test_clean.csv")
+HOLD_OUT_TEST_IMAGE_DIR = os.path.join(ISIC2019_ROOT, "ISIC_2019_Test_Input")
 ISIC2019_CONDITIONS = {
     "paper": ("isic2019_paper_image_s4242", ("train", "val", "test")),
     "lesion8020": ("isic2019_lesion_8020_s4242", ("train", "val")),
@@ -193,6 +201,13 @@ def load_isic2019_split(condition, split, root=ISIC2019_ROOT, check_hash=True):
     return df
 
 
+def load_hold_out_test_set(csv_path=HOLD_OUT_TEST_CSV):
+    """Read the separate ISIC 2019 test set CSV (same columns as the split CSVs)."""
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"hold_out_test_set CSV not found: {csv_path}")
+    return pd.read_csv(csv_path)
+
+
 class ISIC2019Dataset(Dataset):
     """ISIC 2019 over a split CSV (image, class_id, age_binary, sex_binary, ...).
 
@@ -252,140 +267,51 @@ class ISIC2019Dataset(Dataset):
         return miss
 
 
-def build_isic2019_loaders(condition, image_dir, sensitive_attr="sex_binary",
-                           batch_size=64, num_workers=8, root=ISIC2019_ROOT,
+def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
+                           sensitive_attr="sex_binary", batch_size=64, num_workers=8,
+                           root=ISIC2019_ROOT, hold_out_test_set=True,
+                           hold_out_csv=HOLD_OUT_TEST_CSV,
+                           hold_out_image_dir=HOLD_OUT_TEST_IMAGE_DIR,
                            train_shuffle=False, weighted_sampler=False, seed=4242,
                            image_size=128, crop_size=112, check_hash=True):
     """DataLoaders for one condition, with the paper's augmentation on train.
 
-    Returns {"train", "val"[, "test"]} DataLoaders and "train_df".
+    Returns a dict with the condition's splits ("train", "val"[, "test"]),
+    "hold_out_test_set" (if hold_out_test_set=True) and "train_df".
 
     train_shuffle=False matches isic2019_dataloader_score_v2 in the paper code:
     its train DataLoader has no shuffle and no sampler (the row order is the
     random order from train_test_split, the same in every epoch).
     weighted_sampler=True uses inverse class frequency (overrides shuffle).
     """
+    if condition not in ISIC2019_CONDITIONS:
+        raise ValueError(f"condition must be one of {list(ISIC2019_CONDITIONS)}, got {condition!r}")
     _, splits = ISIC2019_CONDITIONS[condition]
     gen = torch.Generator().manual_seed(seed)
     kw = dict(num_workers=num_workers, pin_memory=torch.cuda.is_available(),
               worker_init_fn=seed_worker)
+    eval_tf = paper_transform(False, image_size, crop_size)
+
+    def eval_loader(df, img_dir):
+        ds = ISIC2019Dataset(df=df, image_dir=img_dir, sensitive_attr=sensitive_attr,
+                             transform=eval_tf)
+        return DataLoader(ds, batch_size=batch_size, shuffle=False, **kw)
+
     out = {}
     for split in splits:
         df = load_isic2019_split(condition, split, root, check_hash)
-        train = split == "train"
+        if split != "train":
+            out[split] = eval_loader(df, image_dir)
+            continue
         ds = ISIC2019Dataset(df=df, image_dir=image_dir, sensitive_attr=sensitive_attr,
-                             transform=paper_transform(train, image_size, crop_size))
-        if train:
-            sampler = make_weighted_sampler(df, balance_by="class", seed=seed) \
-                if weighted_sampler else None
-            out[split] = DataLoader(ds, batch_size=batch_size, sampler=sampler,
-                                    shuffle=train_shuffle and sampler is None,
-                                    generator=gen, **kw)
-            out["train_df"] = ds.df
-        else:
-            out[split] = DataLoader(ds, batch_size=batch_size, shuffle=False, **kw)
+                             transform=paper_transform(True, image_size, crop_size))
+        sampler = make_weighted_sampler(df, balance_by="class", seed=seed) \
+            if weighted_sampler else None
+        out[split] = DataLoader(ds, batch_size=batch_size, sampler=sampler,
+                                shuffle=train_shuffle and sampler is None,
+                                generator=gen, **kw)
+        out["train_df"] = ds.df
+    if hold_out_test_set:
+        out["hold_out_test_set"] = eval_loader(load_hold_out_test_set(hold_out_csv),
+                                               hold_out_image_dir)
     return out
-
-
-# ======================================================================
-# Fitzpatrick17k
-# ======================================================================
-
-class Fitzpatrick17kDataset(Dataset):
-    """Fitzpatrick17k over a cleaned CSV.
-
-    Expected columns:
-      md5hash            image id  -> file is <md5hash>.jpg in image_dir
-      class_id           encoded disease label for the chosen granularity (3/9/114)
-      skin_color_binary  0 = light (FST 1-3), 1 = dark (FST 4-6)
-      fitzpatrick        (optional) raw FST 1-6, returned if present
-    Pass either csv_path or a pre-sliced df (the df route is for the seeded train/val split).
-    """
-    def __init__(self, csv_path=None, image_dir=None, df=None, transform=None,
-                 sensitive_attr="skin_color_binary", label_column="class_id",
-                 id_column="md5hash", image_ext=".jpg", image_size=256, crop_size=224):
-        if df is not None:
-            self.df = df.reset_index(drop=True)
-        elif csv_path is not None:
-            self.df = pd.read_csv(csv_path).reset_index(drop=True)
-        else:
-            raise ValueError("provide either csv_path or df")
-        assert image_dir is not None, "image_dir is required"
-        assert label_column in self.df.columns,   f"csv must contain '{label_column}'"
-        assert sensitive_attr in self.df.columns,  f"csv must contain '{sensitive_attr}'"
-        assert id_column in self.df.columns,       f"csv must contain '{id_column}'"
-
-        self.image_dir = image_dir
-        self.image_ext = image_ext
-        self.sensitive_attr = sensitive_attr
-        self.label_column = label_column
-        self.id_column = id_column
-        self.transform = transform if transform is not None else default_transform(image_size, crop_size, train=False)
-
-    def __len__(self):
-        return len(self.df)
-
-    def _path(self, image_id):
-        return os.path.join(self.image_dir, f"{image_id}{self.image_ext}")
-
-    def __getitem__(self, idx):
-        row = self.df.iloc[idx]
-        path = self._path(row[self.id_column])
-        try:
-            img = Image.open(path).convert("RGB")
-        except FileNotFoundError:
-            raise FileNotFoundError(f"image not found: {path}")
-        out = {
-            "image": self.transform(img),
-            "class_id": int(row[self.label_column]),
-            "sensitive": int(row[self.sensitive_attr]),
-            "skin_color_binary": int(row.get("skin_color_binary", -1)),
-            "image_id": row[self.id_column],
-        }
-        if "fitzpatrick" in row:
-            out["fitzpatrick"] = int(row["fitzpatrick"])
-        return out
-
-    def cell_counts(self):
-        return self.df.groupby([self.label_column, self.sensitive_attr]).size().unstack(fill_value=0)
-
-    def check_images(self):
-        miss = [r[self.id_column] for _, r in self.df.iterrows()
-                if not os.path.exists(self._path(r[self.id_column]))]
-        print(f"{len(miss)}/{len(self.df)} images missing")
-        return miss
-
-
-FITZ_LABEL_COLUMN = {3: "three_partition_label", 9: "nine_partition_label", 114: "label"}
-
-def prepare_fitzpatrick_df(df, num_classes, drop_unknown_skin=True):
-    """Raw Groh fitzpatrick17k.csv -> clean, encoded pool.
-
-    num_classes picks the label column (3 -> three_partition_label, 9 -> nine_partition_label,
-    114 -> label), encodes a fixed sorted class_id, binarizes skin tone from `fitzpatrick`
-    (1-3 light=0, 4-6 dark=1), and drops unknown/invalid skin types. Returns columns:
-      md5hash, class_id, label_name, fitzpatrick, skin_color_binary, skin_tone
-    """
-    if isinstance(df, str):
-        df = pd.read_csv(df)
-    if num_classes not in FITZ_LABEL_COLUMN:
-        raise ValueError(f"num_classes must be one of {list(FITZ_LABEL_COLUMN)}, got {num_classes}")
-    label_col = FITZ_LABEL_COLUMN[num_classes]
-    df = df.copy()
-    df.columns = [c.strip() for c in df.columns]
-
-    df = df.dropna(subset=[label_col])
-    df["fitzpatrick"] = pd.to_numeric(df["fitzpatrick"], errors="coerce")
-    if drop_unknown_skin:
-        df = df[df["fitzpatrick"].isin([1, 2, 3, 4, 5, 6])]
-
-    classes = sorted(df[label_col].astype(str).unique())
-    if len(classes) != num_classes:
-        print(f"[warn] found {len(classes)} unique '{label_col}' values, expected {num_classes}")
-    class_to_id = {c: i for i, c in enumerate(classes)}
-    df["class_id"] = df[label_col].astype(str).map(class_to_id)
-    df["skin_color_binary"] = (df["fitzpatrick"] >= 4).astype(int)
-    df["skin_tone"] = df["skin_color_binary"].map({0: "light", 1: "dark"})
-
-    keep = ["md5hash", "class_id", label_col, "fitzpatrick", "skin_color_binary", "skin_tone"]
-    return df[keep].rename(columns={label_col: "label_name"}).reset_index(drop=True)
