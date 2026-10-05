@@ -3,10 +3,12 @@ code (Group-Interference-Marking: run_pretraining.py + configs/pre_train_isic.ya
 
 Split: the "paper" condition (60/20/20, seed 4242) from scripts/datasets.py, plus
 the separate hold_out_test_set. Each epoch logs the val, test and hold_out_test_set
-metrics. Model selection: worst-group balanced accuracy on val (SELECT_ATTR).
-This selection rule is ours: the paper code keeps best val accuracy, best val loss
-and the final epoch, and its mask stage loads the final epoch. last_seed*.pth is
-that final-epoch model.
+metrics. Model selection: worst-group balanced accuracy on val, one best model per
+axis in SELECT_ATTRS (best_sex_seed*.pth, best_age_seed*.pth).
+Our changes to the paper code: this selection rule (the paper keeps best val
+accuracy, best val loss and the final epoch, and its mask stage loads the final
+epoch; last_seed*.pth is that model), batch 256 (paper 1024) and a shuffled
+train loader (paper: no shuffle).
 """
 import os, random, warnings
 import numpy as np, torch
@@ -27,7 +29,7 @@ RUN_NAME       = f"Vanilla_seed{SEED}"
 NUM_CLASSES    = 8
 DATASET        = "isic2019"
 SENSITIVE      = "sex_binary"       # value of the dataset's "sensitive" key (paper: sex)
-SELECT_ATTR    = "sex"              # axis for worst-group val BAcc model selection ("sex" | "age")
+SELECT_ATTRS   = ("sex", "age")     # one best model per axis, by worst-group val BAcc
 DEMOS          = demos_for_dataset(DATASET)   # ISIC -> {"age": "age_binary", "sex": "sex_binary"}
 SAVE_PER_CLASS_TPR = False          # True -> also log per-class TPR per group to *_per_class_tpr.txt
 SKIP_EMPTY_CLASSES = False          # True -> also log "<metric>_skip" gaps that ignore classes missing from a group
@@ -39,7 +41,7 @@ EPOCHS         = 200
 LR             = 1e-4
 WEIGHT_DECAY   = 1e-4               # Adam weight_decay
 STEP_SIZE, GAMMA = 160, 0.1         # StepLR, stepped once per epoch
-BATCH_SIZE     = 1024
+BATCH_SIZE     = 256                # ours (paper: 1024)
 NUM_WORKERS    = 16
 IMAGE_SIZE, CROP_SIZE = 128, 112
 DEVICE = torch.device("cuda:1" if torch.cuda.is_available() else "cpu")
@@ -105,16 +107,16 @@ def fmt(m):
     return " ".join(f"{tag} {m[k]:.4f}" for tag, k in PRINT_KEYS)
 
 def main():
-    assert SELECT_ATTR in DEMOS, f"SELECT_ATTR must be one of {list(DEMOS)}"
-    sel_key = f"{SELECT_ATTR}/worst_group_BAcc"
+    assert set(SELECT_ATTRS) <= set(DEMOS), f"SELECT_ATTRS must be in {list(DEMOS)}"
+    sel_keys = {d: f"{d}/worst_group_BAcc" for d in SELECT_ATTRS}
     seed_everything(SEED)
     os.makedirs(OUT_DIR, exist_ok=True)
     log_path = os.path.join(OUT_DIR, f"{RUN_NAME}.txt")
     tpr_path = os.path.join(OUT_DIR, f"{RUN_NAME}_per_class_tpr.txt")
 
-    # Paper train loader: no shuffle, no sampler (isic2019_dataloader_score_v2).
+    # No sampler, as in the paper; shuffle is ours (the paper loader has none).
     loaders = build_isic2019_loaders(CONDITION, sensitive_attr=SENSITIVE, batch_size=BATCH_SIZE,
-                                     num_workers=NUM_WORKERS, train_shuffle=False,
+                                     num_workers=NUM_WORKERS, train_shuffle=True,
                                      weighted_sampler=False, seed=SEED, image_size=IMAGE_SIZE,
                                      crop_size=CROP_SIZE, paper_repo=PAPER_REPO)
     train_df = loaders["train_df"]
@@ -127,7 +129,7 @@ def main():
     optimizer = torch.optim.Adam(net.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, STEP_SIZE, GAMMA)
 
-    best_sel, best_epoch = -1.0, -1
+    best = {d: (-1.0, -1) for d in SELECT_ATTRS}   # axis -> (best val worst-group BAcc, epoch)
     for epoch in range(EPOCHS):
         lr = optimizer.param_groups[0]["lr"]
         train_loss = train_one_epoch(net, loaders["train"], optimizer, criterion, epoch)
@@ -138,25 +140,26 @@ def main():
         for s, (m, _) in res.items():
             combined.update({f"{s}/{k}": v for k, v in m.items()})
         meta = dict(dataset=DATASET, demo="+".join(DEMOS), method="Vanilla",
-                    num_classes=NUM_CLASSES, split=CONDITION, select=f"val/{sel_key}",
+                    num_classes=NUM_CLASSES, split=CONDITION,
                     seed=SEED, epoch=epoch, lr=lr)   # lr in meta: save_metrics rounds values to 4 dp
         save_metrics(combined, log_path, **meta)
         if SAVE_PER_CLASS_TPR:
             save_per_class_tpr({s: tpr for s, (_, tpr) in res.items()}, tpr_path, **meta)
 
-        sel = res["val"][0][sel_key]
         torch.save(net.state_dict(), os.path.join(OUT_DIR, f"last_seed{SEED}.pth"))
         tag = ""
-        if not np.isnan(sel) and sel > best_sel:
-            best_sel, best_epoch = sel, epoch
-            torch.save(net.state_dict(), os.path.join(OUT_DIR, f"best_seed{SEED}.pth"))
-            tag = "  <- best"
+        for d, k in sel_keys.items():
+            sel = res["val"][0][k]
+            if not np.isnan(sel) and sel > best[d][0]:
+                best[d] = (sel, epoch)
+                torch.save(net.state_dict(), os.path.join(OUT_DIR, f"best_{d}_seed{SEED}.pth"))
+                tag += f"  <- best {d}"
         print(f"epoch {epoch:3d} | loss {train_loss:.4f} | VAL  {fmt(res['val'][0])}{tag}")
         print(f"                       | TEST {fmt(res['test'][0])}")
         print(f"                       | HOLD {fmt(res['hold_out_test_set'][0])}")
 
-    print(f"done (seed {SEED}). best val {sel_key} = {best_sel:.4f} at epoch {best_epoch}; "
-          f"weights + log in '{OUT_DIR}'")
+    summary = "; ".join(f"{sel_keys[d]} {v:.4f} at epoch {e}" for d, (v, e) in best.items())
+    print(f"done (seed {SEED}). best val {summary}; weights + log in '{OUT_DIR}'")
 
 if __name__ == "__main__":
     main()
