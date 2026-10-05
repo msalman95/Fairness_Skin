@@ -3,8 +3,8 @@ code (Group-Interference-Marking: run_pretraining.py + configs/pre_train_isic.ya
 
 Split: the "paper" condition (60/20/20, seed 4242) from scripts/datasets.py, plus
 the separate hold_out_test_set. Each epoch logs the val, test and hold_out_test_set
-metrics. Model selection: worst-group balanced accuracy on val, one best model per
-axis in SELECT_ATTRS (best_sex_seed*.pth, best_age_seed*.pth).
+metrics. Model selection: val balanced accuracy of one group per axis, from
+SELECT_GROUPS (Male -> best_sex_seed*.pth, Young -> best_age_seed*.pth).
 Our changes to the paper code: this selection rule (the paper keeps best val
 accuracy, best val loss and the final epoch, and its mask stage loads the final
 epoch; last_seed*.pth is that model), batch 256 (paper 1024) and a shuffled
@@ -29,7 +29,7 @@ RUN_NAME       = f"Vanilla_seed{SEED}"
 NUM_CLASSES    = 8
 DATASET        = "isic2019"
 SENSITIVE      = "sex_binary"       # value of the dataset's "sensitive" key (paper: sex)
-SELECT_ATTRS   = ("sex", "age")     # one best model per axis, by worst-group val BAcc
+SELECT_GROUPS  = {"sex": "Male", "age": "Young"}   # axis -> group whose val BAcc picks best_<axis>
 DEMOS          = demos_for_dataset(DATASET)   # ISIC -> {"age": "age_binary", "sex": "sex_binary"}
 SAVE_PER_CLASS_TPR = False          # True -> also log per-class TPR per group to *_per_class_tpr.txt
 SKIP_EMPTY_CLASSES = False          # True -> also log "<metric>_skip" gaps that ignore classes missing from a group
@@ -107,8 +107,9 @@ def fmt(m):
     return " ".join(f"{tag} {m[k]:.4f}" for tag, k in PRINT_KEYS)
 
 def main():
-    assert set(SELECT_ATTRS) <= set(DEMOS), f"SELECT_ATTRS must be in {list(DEMOS)}"
-    sel_keys = {d: f"{d}/worst_group_BAcc" for d in SELECT_ATTRS}
+    for d, g in SELECT_GROUPS.items():
+        assert d in DEMOS and g in DEMO_PRESETS[d].values(), f"bad SELECT_GROUPS entry {d}: {g}"
+    sel_keys = {d: f"{d}/{g}_BAcc" for d, g in SELECT_GROUPS.items()}
     seed_everything(SEED)
     os.makedirs(OUT_DIR, exist_ok=True)
     log_path = os.path.join(OUT_DIR, f"{RUN_NAME}.txt")
@@ -129,7 +130,7 @@ def main():
     optimizer = torch.optim.Adam(net.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, STEP_SIZE, GAMMA)
 
-    best = {d: (-1.0, -1) for d in SELECT_ATTRS}   # axis -> (best val worst-group BAcc, epoch)
+    best = {d: (-1.0, -1) for d in SELECT_GROUPS}   # axis -> (best val group BAcc, epoch)
     for epoch in range(EPOCHS):
         lr = optimizer.param_groups[0]["lr"]
         train_loss = train_one_epoch(net, loaders["train"], optimizer, criterion, epoch)
