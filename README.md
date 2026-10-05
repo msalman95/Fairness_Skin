@@ -1,8 +1,87 @@
 # Fairness_Skin
 
-Demographic fairness in skin lesion classification (ISIC 2019 for now).
+Fairness benchmarking for skin lesion classification on ISIC 2019 and Fitzpatrick17k.
 
-## Run
+## Plan
+
+Most fairness papers on these datasets report results on random image-level splits.
+Published audits show that these splits leak: the same lesion, or a near duplicate
+image, can be in train and test. Thus we cannot tell whether a reported fairness
+gain is real.
+
+**Research question:** Do fairness results hold when the evaluation is free of
+leakage and duplicates, and has enough samples per group?
+
+The research has two goals:
+
+1. **Original splits vs. lesion-based splits.** Train and evaluate the same methods on
+   the original (paper) image-level split and on a lesion-level split. Compare the
+   accuracy and fairness results.
+2. **Stopping criteria.** Compare how the model selection rule (for example the last
+   epoch, best val BAcc of one group, or best worst-group BAcc) changes the results.
+
+### Datasets (summary)
+
+- **ISIC 2019:** many lesions have more than one image, so an image-level split puts the
+  same lesion in train and test. We split by lesion ID and use the official test set
+  (8,238 images) as `hold_out_test_set`, only for final evaluation.
+- **Fitzpatrick17k:** has many near duplicates and label errors, and the original
+  benchmark had no separate test set. We will use the cleaned Fitzpatrick17k-C
+  splits (train 7,975 / val 1,139 / test 2,280). At 114 classes the test set has
+  very few images per class and skin-tone group, so we will report cell sizes and
+  also report results at the 9- and 3-class levels.
+
+This is an internal benchmark for now. We save all splits and cleaning lists so that
+we can release them later if the results justify it.
+
+### This week (2026-10-05)
+
+Done:
+- [x] ISIC 2019 splits: "paper" (60/20/20, seed 4242) and "lesion8020" (80/20 by lesion
+      ID), both stratified on class only, with no missing sex or age. Separate
+      `hold_out_test_set` (PR #1).
+- [x] Metrics for sex and age groups, with optional per-class TPR (PR #2).
+- [x] Models: ResNet18 and VGG11-BN, ImageNet-pretrained (PR #3).
+- [x] Paper baseline: paper settings with batch 256 and a shuffled train loader. Best
+      models by val Male BAcc and val Young BAcc, plus the last epoch (PR #4, #5).
+- [x] YAML configs, with `train.py` and `test.py` in place of `ISIC_2019/baseline.py`,
+      and a sampler option (none, class or group) (PR #7).
+
+Left (proposal, to be corrected):
+- [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
+- [ ] Compare the stopping criteria on the same runs.
+- [ ] Add Fitzpatrick17k-C to `scripts/datasets.py`.
+- [ ] Add fairness methods, starting with the paper's method
+      (Group-Conditioned Representation Modulation).
+
+## Steps
+
+The code expects the data in `/local/scratch/datasets/Medical/ISIC2019/`:
+`ISIC_2019_Training_Input/`, `ISIC_2019_Test_Input/`, `ISIC_2019_test_clean.csv`,
+and your cleaned training CSV.
+
+### 1. Install
+
+```bash
+pip install torch torchvision numpy pandas scikit-learn pyyaml tqdm pillow
+```
+
+To use the paper's AutoAugment and Cutout, clone
+[Group-Interference-Marking](https://github.com/Gracellgg/Group-Interference-Marking)
+and set `export GIM_REPO=/path/to/Group-Interference-Marking`. If it is not set, the
+loader uses stand-ins and prints a warning.
+
+### 2. Make the splits (one time)
+
+```bash
+python scripts/make_isic2019_splits.py --csv ISIC_2019_clean.csv --split_by image    # paper
+python scripts/make_isic2019_splits.py --csv ISIC_2019_clean.csv --split_by lesion   # lesion8020
+```
+
+Each condition writes its split CSVs and a `*_manifest.json` (seed, versions, hashes).
+The script stops if the split is already there.
+
+### 3. Train and test
 
 Each experiment is one YAML file in `configs/<dataset>/`. Run from the repo root:
 
@@ -17,7 +96,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
   epoch for every eval split), `best_<axis>_seed*.pth`, `last_seed*.pth`,
   `config_seed*.yaml` (the resolved config) and, from `test.py`, `test_seed*.txt`.
 
-## Config keys
+### Config keys
 
 | key | values |
 |---|---|
@@ -33,3 +112,12 @@ Configs:
 - `configs/isic2019/baseline_paper.yaml`: paper training settings on the paper split
   (batch 256 and a shuffled train loader are ours).
 - `configs/isic2019/baseline_lesion8020.yaml`: the same on the lesion split.
+
+## References
+
+1. Cassidy et al. Analysis of the ISIC image datasets: Usage, benchmarks and
+   recommendations. Medical Image Analysis, 2022.
+2. Abhishek, Jain, Hamarneh. Investigating the Quality of DermaMNIST and Fitzpatrick17k
+   Dermatological Image Datasets. Scientific Data, 2025.
+3. Gröger et al. CleanPatrick: A Benchmark for Image Data Cleaning. Journal of
+   Data-centric Machine Learning Research, 2026.
