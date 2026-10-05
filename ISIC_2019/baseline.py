@@ -23,6 +23,7 @@ DATASET        = "isic2019"
 SENSITIVE      = "age_binary"         # axis used by the dataset's "sensitive" key
 DEMOS          = demos_for_dataset(DATASET)   # ISIC -> {"age": "age_binary", "sex": "sex_binary"}
 SAVE_PER_CLASS_TPR = False          # True -> also log per-class TPR per group to *_per_class_tpr.txt
+SKIP_EMPTY_CLASSES = False          # True -> also log "<metric>_skip" gaps that ignore classes missing from a group
 ARCH           = "resnet18"
 EPOCHS         = 200
 LR             = 1e-4
@@ -76,7 +77,8 @@ def evaluate(net, loader):
             G[d].append(batch[col])
     pred = torch.cat(P).numpy(); lab = torch.cat(L).numpy()
     groups = {d: torch.cat(g).numpy() for d, g in G.items()}
-    m = compute_multi_demo_metrics(lab, pred, groups, num_classes=NUM_CLASSES)
+    m = compute_multi_demo_metrics(lab, pred, groups, num_classes=NUM_CLASSES,
+                                   skip_empty_classes=SKIP_EMPTY_CLASSES)
     tpr = per_class_tpr(lab, pred, groups, NUM_CLASSES) if SAVE_PER_CLASS_TPR else None
     return m, tpr
 

@@ -124,7 +124,9 @@ def cal_group_metrics(label_list, y_pred_list, group_list, demo_name="skin_color
 
 # ---------------- final aggregator: overall + per-group (+avg/diff) + fairness ----------------
 def compute_all_metrics(label_list, y_pred_list, group_list, num_classes,
-                        demo_name="skin_color", group_names=None):
+                        demo_name="skin_color", group_names=None, skip_empty_classes=False):
+    """skip_empty_classes=True also adds "<metric>_skip" gaps (+ n_fair_classes), which count only
+    classes with true samples in both groups; the plain gap keys always keep every class."""
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list); group_list = np.asarray(group_list)
     _check_num_classes(label_list, y_pred_list, num_classes)
 
@@ -149,18 +151,20 @@ def compute_all_metrics(label_list, y_pred_list, group_list, num_classes,
                 out[f"Diff_{met}"] = abs(va - vb)
 
     out.update(compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes=num_classes))
-    # second version: only classes with true samples in both groups ("<metric>_skip")
-    skip = compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes=num_classes,
-                                    skip_empty_classes=True)
-    out.update({(k if k == 'n_fair_classes' else f"{k}_skip"): v for k, v in skip.items()})
+    if skip_empty_classes:
+        skip = compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes=num_classes,
+                                        skip_empty_classes=True)
+        out.update({(k if k == 'n_fair_classes' else f"{k}_skip"): v for k, v in skip.items()})
     return {k: _round4(v) for k, v in out.items()}
 
 # ---------------- several demographic axes at once (e.g. ISIC: age + sex) ----------------
-def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes, group_names=None):
+def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes, group_names=None,
+                               skip_empty_classes=False):
     """Overall metrics once, then per-group + fairness metrics for each axis in `groups`.
 
     groups      : {demo_name: group array}, e.g. {"age": age_binary, "sex": sex_binary}.
     group_names : optional {demo_name: {gval: name}}; falls back to DEMO_PRESETS.
+    skip_empty_classes : also add the "<metric>_skip" gaps (see compute_all_metrics).
     Overall keys are unprefixed ("Accuracy", "F1_score", ...); per-axis keys are prefixed
     with the axis ("age/EqOpp1_abs", "sex/Female_accuracy", ...).
     """
@@ -171,7 +175,8 @@ def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes, gro
     for demo_name, group_list in groups.items():
         gn = (group_names or {}).get(demo_name)
         m = compute_all_metrics(label_list, y_pred_list, group_list, num_classes=num_classes,
-                                demo_name=demo_name, group_names=gn)
+                                demo_name=demo_name, group_names=gn,
+                                skip_empty_classes=skip_empty_classes)
         for k, v in m.items():
             if k in overall:
                 out[k] = v
