@@ -34,7 +34,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision.transforms import InterpolationMode
 
-from scripts.augment import AutoAugment, Cutout
+from scripts.augment import AutoAugment, Cutout_v0
 
 # Paper code uses mean 0 / std 1 (setMean 0, setStd 1), i.e. only ToTensor's [0, 1] scaling.
 NORM_MEAN = [0.0, 0.0, 0.0]
@@ -131,8 +131,7 @@ ISIC2019_CONDITIONS = {
 def paper_transform(train, image_size=128, crop_size=112):
     """Same order and values as ISIC2019_Augmentations in the paper code
     (dataloaders/isic2019_data.py, used by isic2019_dataloader_score_v2).
-    AutoAugment and Cutout are our own code (scripts/augment.py) with the same
-    behaviour as the paper code's AutoAugment and Cutout_v0."""
+    AutoAugment and Cutout_v0 are copied from the paper code (scripts/augment.py)."""
     if not train:
         return T.Compose([T.Resize(image_size), T.CenterCrop(crop_size),
                           T.ToTensor(), T.Normalize(NORM_MEAN, NORM_STD)])
@@ -147,7 +146,7 @@ def paper_transform(train, image_size=128, crop_size=112):
         T.RandomChoice(affine),                     # full rotation, scale, shear
         T.ColorJitter(brightness=32. / 255., saturation=0.5),
         AutoAugment(),                              # CIFAR-10 policy
-        Cutout(n_holes=1, length=16),               # on PIL, before ToTensor (as in paper)
+        Cutout_v0(n_holes=1, length=16),             # on PIL, before ToTensor (as in paper)
         T.ToTensor(),
         T.Normalize(NORM_MEAN, NORM_STD),
     ])

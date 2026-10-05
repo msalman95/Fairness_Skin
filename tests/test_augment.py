@@ -1,9 +1,9 @@
 """Tests for scripts/augment.py. Run: python -m pytest tests/test_augment.py
 
-The expected values were taken one time from the paper code's AutoAugment and
-Cutout_v0 (dataloaders/data_utils.py of Group-Interference-Marking), so these
-tests check that our code makes the same random choices as the paper code,
-without needing that code here.
+scripts/augment.py is a copy of the paper code. The expected values below were
+taken one time from the original (dataloaders/data_utils.py of
+Group-Interference-Marking), so these tests check that the copy still makes
+the same random choices, without needing the original here.
 """
 import random
 
@@ -50,31 +50,20 @@ def _image(size=32, seed=0):
 
 
 def test_policy_is_torchvision_cifar10():
+    ours = A.AutoAugment().policies
     tv = T.AutoAugment(T.AutoAugmentPolicy.CIFAR10)._get_policies(T.AutoAugmentPolicy.CIFAR10)
-    assert len(A.CIFAR10_POLICY) == len(tv) == 25
-    for ours, ((n1, p1, m1), (n2, p2, m2)) in zip(A.CIFAR10_POLICY, tv):
-        assert ours[0::3] == (n1, n2)
-        assert ours[1::3] == pytest.approx((p1, p2))
-        for m_ours, m_tv in zip(ours[2::3], (m1, m2)):
+    assert len(ours) == len(tv) == 25
+    for row, ((n1, p1, m1), (n2, p2, m2)) in zip(ours, tv):
+        assert (row[0], row[3]) == (n1, n2)
+        assert (row[1], row[4]) == pytest.approx((p1, p2))
+        for m_ours, m_tv in ((row[2], m1), (row[5], m2)):
             assert m_tv is None or m_ours == m_tv
-
-
-@pytest.mark.parametrize("op,m,lo,hi", [
-    ("Rotate", 2, -18.0, -12.0),
-    ("ShearY", 8, 0.18, 0.24),
-    ("TranslateX", 9, 120 / 331, 150 / 331),
-    ("Solarize", 2, 51.2, 76.8),
-    ("Posterize", 7, 6.8, 7.2),
-    ("Contrast", 6, 1.18, 1.36),
-])
-def test_magnitude_bins(op, m, lo, hi):
-    assert A.magnitude_bin(op, m) == pytest.approx((lo, hi))
 
 
 def test_same_random_choices_as_paper(monkeypatch):
     log = []
-    for name, fn in list(A.OPS.items()):
-        monkeypatch.setitem(A.OPS, name,
+    for name, fn in list(A.operations.items()):
+        monkeypatch.setitem(A.operations, name,
                             lambda img, m, name=name, fn=fn: (log.append(name), fn(img, m))[1])
     uniform = random.uniform
 
@@ -91,18 +80,18 @@ def test_same_random_choices_as_paper(monkeypatch):
         assert tuple(log) == expected, f"seed {seed}"
 
 
-@pytest.mark.parametrize("op", sorted(A.OPS))
+@pytest.mark.parametrize("op", sorted(A.operations))
 def test_ops_keep_size_and_mode(op):
     img = _image(40)
     for m in range(10):
-        out = A.OPS[op](img, m)
+        out = A.operations[op](img, m)
         assert out.size == img.size and out.mode == "RGB"
 
 
 def test_translate_and_fill():
     img = Image.fromarray(np.full((20, 20, 3), 200, np.uint8))
     random.seed(0)
-    a = np.asarray(A.OPS["TranslateX"](img, 9))    # shift of 0.36..0.45 of the width
+    a = np.asarray(A.operations["TranslateX"](img, 9))   # shift of 0.36..0.45 of the width
     assert (a[:, -7:] == 0).all() and (a[:, :10] == 200).all()
 
 
@@ -111,9 +100,9 @@ def test_cutout_patch():
     sizes = []
     for seed in range(500):
         np.random.seed(seed)
-        y, x = np.random.randint(112), np.random.randint(112)     # same draws as Cutout
+        y, x = np.random.randint(112), np.random.randint(112)     # same draws as Cutout_v0
         np.random.seed(seed)
-        a = np.asarray(A.Cutout(1, 16)(img))
+        a = np.asarray(A.Cutout_v0(1, 16)(img))
         zero = (a == 0).all(axis=2)
         assert (a[~zero] == 255).all()
         ys, xs = np.nonzero(zero)

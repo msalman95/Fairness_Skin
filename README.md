@@ -66,8 +66,11 @@ and your cleaned training CSV.
 pip install torch torchvision numpy pandas scipy scikit-learn pyyaml tqdm pillow pytest
 ```
 
-All code is in this repo. The paper's AutoAugment (CIFAR-10 policy) and Cutout are
-re-written in `scripts/augment.py` with the same behaviour as the paper code. To check:
+All code is in this repo. `scripts/augment.py` is a copy of the paper's AutoAugment
+(CIFAR-10 policy) and Cutout_v0 from
+[Group-Interference-Marking](https://github.com/Gracellgg/Group-Interference-Marking)
+(`dataloaders/data_utils.py`, commit `db92638`). That repo has no license file, so
+check the license before you publish code that includes this file. To test:
 
 ```bash
 python -m pytest tests/

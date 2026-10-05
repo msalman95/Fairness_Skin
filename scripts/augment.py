@@ -1,188 +1,270 @@
-"""AutoAugment (CIFAR-10 policy) and Cutout, written for this repo.
+"""AutoAugment (CIFAR-10 policy) and Cutout_v0, copied from the paper code.
 
-Methods:
-    AutoAugment: Cubuk et al., "AutoAugment: Learning Augmentation Strategies
-        from Data", CVPR 2019 (arXiv:1805.09501). We use its 25 CIFAR-10
-        sub-policies (the same list and probabilities as torchvision's
-        AutoAugmentPolicy.CIFAR10).
-    Cutout: DeVries and Taylor, "Improved Regularization of Convolutional
-        Neural Networks with Cutout", arXiv:1708.04552, 2017.
+Source: https://github.com/Gracellgg/Group-Interference-Marking
+        dataloaders/data_utils.py, commit db92638109daaa528bb464003b864a453c969fa3
+        (code of "Group-Conditioned Representation Modulation for Fair Skin
+        Disease Diagnosis"). All credit for this code goes to its authors.
+License: the source repo has NO license file. This copy is kept here so that
+        this repo does not depend on a clone of the paper repo.
 
-To replicate the paper we follow (Group-Conditioned Representation Modulation),
-the magnitudes, interpolation, fill and Cutout settings here give the same
-behaviour as the paper code's AutoAugment and Cutout_v0. That behaviour is NOT
-the same as torchvision's AutoAugment or the original AutoAugment code:
+Copied: the AutoAugment ops, apply_policy, AutoAugment and Cutout_v0.
+Not copied: the unused 'Cutout' op (cutout()), which AutoAugment never calls.
+Changed: ndimage.interpolation.affine_transform -> ndimage.affine_transform
+        (the same function; the old namespace is deprecated and is removed in
+        SciPy 2.0). Nothing else is changed.
 
-  * Magnitude: each op has a range [lo, hi] cut into 10 equal bins. Magnitude m
-    (0..9) draws a value uniformly from bin m. The sign comes from the bin
-    (e.g. Rotate m=2 -> -18..-12 degrees), not from a random sign flip.
-  * Solarize threshold is in [0, 256] increasing with m (m=2 -> 51..77, a strong
-    solarize). In the original code and torchvision a higher m lowers the threshold.
-  * Posterize bits are in [4, 8] increasing with m (m=7 -> 7 bits).
-  * Geometric ops use a cubic spline (scipy.ndimage, order 3) with black fill.
-  * "ShearY" moves pixels along the width axis (the shift depends on the row).
-
-Both classes use Python's `random` (AutoAugment) and `numpy.random` (Cutout);
-seed_worker() in datasets.py seeds both in each DataLoader worker.
+Methods: AutoAugment, Cubuk et al., CVPR 2019 (arXiv:1805.09501);
+         Cutout, DeVries and Taylor, 2017 (arXiv:1708.04552).
 """
 import random
-
 import numpy as np
-from PIL import Image, ImageEnhance, ImageOps
 from scipy import ndimage
+from PIL import Image, ImageEnhance, ImageOps
 
-# (op1, p1, m1, op2, p2, m2). Magnitude-free ops (AutoContrast, Equalize, Invert)
-# ignore m; it is kept only to make each row the same shape.
-CIFAR10_POLICY = (
-    ("Invert", 0.1, 7, "Contrast", 0.2, 6),
-    ("Rotate", 0.7, 2, "TranslateX", 0.3, 9),
-    ("Sharpness", 0.8, 1, "Sharpness", 0.9, 3),
-    ("ShearY", 0.5, 8, "TranslateY", 0.7, 9),
-    ("AutoContrast", 0.5, 8, "Equalize", 0.9, 2),
-    ("ShearY", 0.2, 7, "Posterize", 0.3, 7),
-    ("Color", 0.4, 3, "Brightness", 0.6, 7),
-    ("Sharpness", 0.3, 9, "Brightness", 0.7, 9),
-    ("Equalize", 0.6, 5, "Equalize", 0.5, 1),
-    ("Contrast", 0.6, 7, "Sharpness", 0.6, 5),
-    ("Color", 0.7, 7, "TranslateX", 0.5, 8),
-    ("Equalize", 0.3, 7, "AutoContrast", 0.4, 8),
-    ("TranslateY", 0.4, 3, "Sharpness", 0.2, 6),
-    ("Brightness", 0.9, 6, "Color", 0.2, 8),
-    ("Solarize", 0.5, 2, "Invert", 0.0, 3),
-    ("Equalize", 0.2, 0, "AutoContrast", 0.6, 0),
-    ("Equalize", 0.2, 8, "Equalize", 0.6, 4),
-    ("Color", 0.9, 9, "Equalize", 0.6, 6),
-    ("AutoContrast", 0.8, 4, "Solarize", 0.2, 8),
-    ("Brightness", 0.1, 3, "Color", 0.7, 0),
-    ("Solarize", 0.4, 5, "AutoContrast", 0.9, 3),
-    ("TranslateY", 0.9, 9, "TranslateY", 0.7, 9),
-    ("AutoContrast", 0.9, 2, "Solarize", 0.8, 3),
-    ("Equalize", 0.8, 8, "Invert", 0.1, 3),
-    ("TranslateY", 0.7, 9, "AutoContrast", 0.9, 1),
-)
 
-# Value range [lo, hi] of each op with a magnitude (translate: fraction of the size).
-MAGNITUDE_RANGES = {
-    "ShearX": (-0.3, 0.3),
-    "ShearY": (-0.3, 0.3),
-    "TranslateX": (-150 / 331, 150 / 331),
-    "TranslateY": (-150 / 331, 150 / 331),
-    "Rotate": (-30.0, 30.0),
-    "Solarize": (0.0, 256.0),
-    "Posterize": (4.0, 8.0),
-    "Contrast": (0.1, 1.9),
-    "Color": (0.1, 1.9),
-    "Brightness": (0.1, 1.9),
-    "Sharpness": (0.1, 1.9),
+def transform_matrix_offset_center(matrix, x, y):
+    o_x = float(x) / 2 + 0.5
+    o_y = float(y) / 2 + 0.5
+    offset_matrix = np.array([[1, 0, o_x], [0, 1, o_y], [0, 0, 1]])
+    reset_matrix = np.array([[1, 0, -o_x], [0, 1, -o_y], [0, 0, 1]])
+    transform_matrix = offset_matrix @ matrix @ reset_matrix
+    return transform_matrix
+
+def shear_x(img, magnitude):
+    img = np.array(img)
+    magnitudes = np.linspace(-0.3, 0.3, 11)
+
+    transform_matrix = np.array([[1, random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]), 0],
+                                 [0, 1, 0],
+                                 [0, 0, 1]])
+    transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
+    affine_matrix = transform_matrix[:2, :2]
+    offset = transform_matrix[:2, 2]
+    img = np.stack([ndimage.affine_transform(
+                    img[:, :, c],
+                    affine_matrix,
+                    offset) for c in range(img.shape[2])], axis=2)
+    img = Image.fromarray(img)
+    return img
+
+
+def shear_y(img, magnitude):
+    img = np.array(img)
+    magnitudes = np.linspace(-0.3, 0.3, 11)
+
+    transform_matrix = np.array([[1, 0, 0],
+                                 [random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]), 1, 0],
+                                 [0, 0, 1]])
+    transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
+    affine_matrix = transform_matrix[:2, :2]
+    offset = transform_matrix[:2, 2]
+    img = np.stack([ndimage.affine_transform(
+                    img[:, :, c],
+                    affine_matrix,
+                    offset) for c in range(img.shape[2])], axis=2)
+    img = Image.fromarray(img)
+    return img
+
+
+def translate_x(img, magnitude):
+    img = np.array(img)
+    magnitudes = np.linspace(-150/331, 150/331, 11)
+
+    transform_matrix = np.array([[1, 0, 0],
+                                 [0, 1, img.shape[1]*random.uniform(magnitudes[magnitude], magnitudes[magnitude+1])],
+                                 [0, 0, 1]])
+    transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
+    affine_matrix = transform_matrix[:2, :2]
+    offset = transform_matrix[:2, 2]
+    img = np.stack([ndimage.affine_transform(
+                    img[:, :, c],
+                    affine_matrix,
+                    offset) for c in range(img.shape[2])], axis=2)
+    img = Image.fromarray(img)
+    return img
+
+
+def translate_y(img, magnitude):
+    img = np.array(img)
+    magnitudes = np.linspace(-150/331, 150/331, 11)
+
+    transform_matrix = np.array([[1, 0, img.shape[0]*random.uniform(magnitudes[magnitude], magnitudes[magnitude+1])],
+                                 [0, 1, 0],
+                                 [0, 0, 1]])
+    transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
+    affine_matrix = transform_matrix[:2, :2]
+    offset = transform_matrix[:2, 2]
+    img = np.stack([ndimage.affine_transform(
+                    img[:, :, c],
+                    affine_matrix,
+                    offset) for c in range(img.shape[2])], axis=2)
+    img = Image.fromarray(img)
+    return img
+
+
+def rotate(img, magnitude):
+    img = np.array(img)
+    magnitudes = np.linspace(-30, 30, 11)
+    theta = np.deg2rad(random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))
+    transform_matrix = np.array([[np.cos(theta), -np.sin(theta), 0],
+                                 [np.sin(theta), np.cos(theta), 0],
+                                 [0, 0, 1]])
+    transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
+    affine_matrix = transform_matrix[:2, :2]
+    offset = transform_matrix[:2, 2]
+    img = np.stack([ndimage.affine_transform(
+                    img[:, :, c],
+                    affine_matrix,
+                    offset) for c in range(img.shape[2])], axis=2)
+    img = Image.fromarray(img)
+    return img
+
+
+def auto_contrast(img, magnitude):
+    img = ImageOps.autocontrast(img)
+    return img
+
+
+def invert(img, magnitude):
+    img = ImageOps.invert(img)
+    return img
+
+
+def equalize(img, magnitude):
+    img = ImageOps.equalize(img)
+    return img
+
+
+def solarize(img, magnitude):
+    magnitudes = np.linspace(0, 256, 11)
+    img = ImageOps.solarize(img, random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))
+    return img
+
+
+def posterize(img, magnitude):
+    magnitudes = np.linspace(4, 8, 11)
+    img = ImageOps.posterize(img, int(round(random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))))
+    return img
+
+
+def contrast(img, magnitude):
+    magnitudes = np.linspace(0.1, 1.9, 11)
+    img = ImageEnhance.Contrast(img).enhance(random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))
+    return img
+
+
+def color(img, magnitude):
+    magnitudes = np.linspace(0.1, 1.9, 11)
+    img = ImageEnhance.Color(img).enhance(random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))
+    return img
+
+
+def brightness(img, magnitude):
+    magnitudes = np.linspace(0.1, 1.9, 11)
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))
+    return img
+
+
+def sharpness(img, magnitude):
+    magnitudes = np.linspace(0.1, 1.9, 11)
+    img = ImageEnhance.Sharpness(img).enhance(random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))
+    return img
+
+operations = {
+    'ShearX': lambda img, magnitude: shear_x(img, magnitude),
+    'ShearY': lambda img, magnitude: shear_y(img, magnitude),
+    'TranslateX': lambda img, magnitude: translate_x(img, magnitude),
+    'TranslateY': lambda img, magnitude: translate_y(img, magnitude),
+    'Rotate': lambda img, magnitude: rotate(img, magnitude),
+    'AutoContrast': lambda img, magnitude: auto_contrast(img, magnitude),
+    'Invert': lambda img, magnitude: invert(img, magnitude),
+    'Equalize': lambda img, magnitude: equalize(img, magnitude),
+    'Solarize': lambda img, magnitude: solarize(img, magnitude),
+    'Posterize': lambda img, magnitude: posterize(img, magnitude),
+    'Contrast': lambda img, magnitude: contrast(img, magnitude),
+    'Color': lambda img, magnitude: color(img, magnitude),
+    'Brightness': lambda img, magnitude: brightness(img, magnitude),
+    'Sharpness': lambda img, magnitude: sharpness(img, magnitude),
 }
-NUM_BINS = 10
 
+def apply_policy(img, policy):
+    if random.random() < policy[1]:
+        img = operations[policy[0]](img, policy[2])
+    if random.random() < policy[4]:
+        img = operations[policy[3]](img, policy[5])
+    return img
 
-def magnitude_bin(op, m):
-    """Lower and upper value of bin m (0..9) of op's range."""
-    edges = np.linspace(*MAGNITUDE_RANGES[op], NUM_BINS + 1)
-    return edges[m], edges[m + 1]
-
-
-def sample_magnitude(op, m):
-    return random.uniform(*magnitude_bin(op, m))
-
-
-def _affine(img, matrix, offset=(0.0, 0.0)):
-    """Warp an RGB PIL image with a 2x2 matrix in (row, col) coordinates about
-    the point (H/2 + 0.5, W/2 + 0.5). Each output pixel o takes the input value
-    at matrix @ (o - c) + c + offset (cubic spline, black outside)."""
-    a = np.asarray(img)
-    c = np.array([a.shape[0] / 2 + 0.5, a.shape[1] / 2 + 0.5])
-    matrix = np.asarray(matrix, dtype=float)
-    shift = c - matrix @ c + np.asarray(offset, dtype=float)
-    out = np.stack([ndimage.affine_transform(a[:, :, ch], matrix, shift)
-                    for ch in range(a.shape[2])], axis=2)
-    return Image.fromarray(out)
-
-
-def _shear_x(img, m):      # input row = row + s * col
-    return _affine(img, [[1, sample_magnitude("ShearX", m)], [0, 1]])
-
-
-def _shear_y(img, m):      # input col = col + s * row
-    return _affine(img, [[1, 0], [sample_magnitude("ShearY", m), 1]])
-
-
-def _translate_x(img, m):  # shift along the width
-    w = np.asarray(img).shape[1]
-    return _affine(img, np.eye(2), (0.0, w * sample_magnitude("TranslateX", m)))
-
-
-def _translate_y(img, m):  # shift along the height
-    h = np.asarray(img).shape[0]
-    return _affine(img, np.eye(2), (h * sample_magnitude("TranslateY", m), 0.0))
-
-
-def _rotate(img, m):
-    t = np.deg2rad(sample_magnitude("Rotate", m))
-    return _affine(img, [[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
-
-
-def _enhance(enhancer, op):
-    return lambda img, m: enhancer(img).enhance(sample_magnitude(op, m))
-
-
-OPS = {
-    "ShearX": _shear_x,
-    "ShearY": _shear_y,
-    "TranslateX": _translate_x,
-    "TranslateY": _translate_y,
-    "Rotate": _rotate,
-    "AutoContrast": lambda img, m: ImageOps.autocontrast(img),
-    "Invert": lambda img, m: ImageOps.invert(img),
-    "Equalize": lambda img, m: ImageOps.equalize(img),
-    "Solarize": lambda img, m: ImageOps.solarize(img, sample_magnitude("Solarize", m)),
-    "Posterize": lambda img, m: ImageOps.posterize(
-        img, int(round(sample_magnitude("Posterize", m)))),
-    "Contrast": _enhance(ImageEnhance.Contrast, "Contrast"),
-    "Color": _enhance(ImageEnhance.Color, "Color"),
-    "Brightness": _enhance(ImageEnhance.Brightness, "Brightness"),
-    "Sharpness": _enhance(ImageEnhance.Sharpness, "Sharpness"),
-}
-
-
-class AutoAugment:
-    """Pick one sub-policy uniformly; apply each of its two ops with its probability.
-    Input and output: RGB PIL image."""
-
-    def __init__(self, policy=CIFAR10_POLICY):
-        self.policy = policy
+class AutoAugment(object):
+    def __init__(self):
+        self.policies = [
+            ['Invert', 0.1, 7, 'Contrast', 0.2, 6],
+            ['Rotate', 0.7, 2, 'TranslateX', 0.3, 9],
+            ['Sharpness', 0.8, 1, 'Sharpness', 0.9, 3],
+            ['ShearY', 0.5, 8, 'TranslateY', 0.7, 9],
+            ['AutoContrast', 0.5, 8, 'Equalize', 0.9, 2],
+            ['ShearY', 0.2, 7, 'Posterize', 0.3, 7],
+            ['Color', 0.4, 3, 'Brightness', 0.6, 7],
+            ['Sharpness', 0.3, 9, 'Brightness', 0.7, 9],
+            ['Equalize', 0.6, 5, 'Equalize', 0.5, 1],
+            ['Contrast', 0.6, 7, 'Sharpness', 0.6, 5],
+            ['Color', 0.7, 7, 'TranslateX', 0.5, 8],
+            ['Equalize', 0.3, 7, 'AutoContrast', 0.4, 8],
+            ['TranslateY', 0.4, 3, 'Sharpness', 0.2, 6],
+            ['Brightness', 0.9, 6, 'Color', 0.2, 8],
+            ['Solarize', 0.5, 2, 'Invert', 0, 0.3],
+            ['Equalize', 0.2, 0, 'AutoContrast', 0.6, 0],
+            ['Equalize', 0.2, 8, 'Equalize', 0.6, 4],
+            ['Color', 0.9, 9, 'Equalize', 0.6, 6],
+            ['AutoContrast', 0.8, 4, 'Solarize', 0.2, 8],
+            ['Brightness', 0.1, 3, 'Color', 0.7, 0],
+            ['Solarize', 0.4, 5, 'AutoContrast', 0.9, 3],
+            ['TranslateY', 0.9, 9, 'TranslateY', 0.7, 9],
+            ['AutoContrast', 0.9, 2, 'Solarize', 0.8, 3],
+            ['Equalize', 0.8, 8, 'Invert', 0.1, 3],
+            ['TranslateY', 0.7, 9, 'AutoContrast', 0.9, 1],
+        ]
 
     def __call__(self, img):
-        op1, p1, m1, op2, p2, m2 = self.policy[random.randrange(len(self.policy))]
-        if random.random() < p1:
-            img = OPS[op1](img, m1)
-        if random.random() < p2:
-            img = OPS[op2](img, m2)
+        img = apply_policy(img, self.policies[random.randrange(len(self.policies))])
         return img
 
-    def __repr__(self):
-        return f"{type(self).__name__}(CIFAR-10 policy, {len(self.policy)} sub-policies)"
-
-
-class Cutout:
-    """Set n_holes squares of length x length pixels to 0 (black). Each centre is
-    uniform over the image; a square that crosses the border is clipped, so it can
-    be smaller. Input and output: RGB PIL image (applied before ToTensor)."""
-
-    def __init__(self, n_holes=1, length=16):
-        self.n_holes, self.length = n_holes, length
+class Cutout_v0(object):
+    """Randomly mask out one or more patches from an image.
+    Args:
+        n_holes (int): Number of patches to cut out of each image.
+        length (int): The length (in pixels) of each square patch.
+    """
+    def __init__(self, n_holes, length):
+        self.n_holes = n_holes
+        self.length = length
 
     def __call__(self, img):
-        a = np.array(img)
-        h, w = a.shape[:2]
-        for _ in range(self.n_holes):
-            y, x = np.random.randint(h), np.random.randint(w)
-            y1, y2 = max(0, y - self.length // 2), min(h, y + self.length // 2)
-            x1, x2 = max(0, x - self.length // 2), min(w, x + self.length // 2)
-            a[y1:y2, x1:x2] = 0
-        return Image.fromarray(a)
+        """
+        Args:
+            img (Tensor): Tensor image of size (C, H, W).
+        Returns:
+            Tensor: Image with n_holes of dimension length x length cut out of it.
+        """
+        img = np.array(img)
+        #print(img.shape)
+        h = img.shape[0]
+        w = img.shape[1]
 
-    def __repr__(self):
-        return f"{type(self).__name__}(n_holes={self.n_holes}, length={self.length})"
+        mask = np.ones((h, w), np.uint8)
+
+        for n in range(self.n_holes):
+            y = np.random.randint(h)
+            x = np.random.randint(w)
+
+            y1 = np.clip(y - self.length // 2, 0, h)
+            y2 = np.clip(y + self.length // 2, 0, h)
+            x1 = np.clip(x - self.length // 2, 0, w)
+            x2 = np.clip(x + self.length // 2, 0, w)
+
+            mask[y1: y2, x1: x2] = 0.
+
+        #mask = torch.from_numpy(mask)
+        #mask = mask.expand_as(img)
+        img = img * np.expand_dims(mask,axis=2)
+        img = Image.fromarray(img)
+        return img
