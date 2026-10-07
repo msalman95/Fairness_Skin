@@ -23,6 +23,8 @@ def main():
     p.add_argument("--splits", nargs="*", help="splits to evaluate (default: all except val)")
     args = p.parse_args()
     cfg = C.from_args(args)
+    if cfg["method"] == "FairAdaBN":
+        raise SystemExit("this is a FairAdaBN config: run test_fairadabn.py")
     seed, out = cfg["seed"], C.out_dir(cfg)
     device = E.get_device(cfg)
 
