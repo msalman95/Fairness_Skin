@@ -47,6 +47,9 @@ Done:
 - [x] YAML configs, with `train.py` and `test.py` in place of `ISIC_2019/baseline.py`,
       and a sampler option (none, class or group) (PR #7).
 - [x] Class-sampler baseline configs for both splits.
+- [x] FairAdaBN (Xu et al., MICCAI 2023) with ResNet18: `train_fairadabn.py`,
+      `test_fairadabn.py`, configs routed by sex or by age, and group-sampler baseline
+      configs as its control (PR #11, #12, #13).
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -98,6 +101,8 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 
 - `--seed` and `--device` override the config. `--set key=value ...` overrides any key,
   for example `--set train.epochs=1 model.arch=vgg11_bn sampler=class`.
+- FairAdaBN configs (`method: FairAdaBN`) run with `train_fairadabn.py` and
+  `test_fairadabn.py`, with the same arguments. `train.py` and `test.py` stop on them.
 - Outputs go to `outputs/<dataset>/<split>/<name>/`: `log_seed*.txt` (one JSONL row per
   epoch for every eval split), `best_<axis>_seed*.pth`, `last_seed*.pth`,
   `config_seed*.yaml` (the resolved config) and, from `test.py`, `test_seed*.txt`.
@@ -114,6 +119,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step`) |
 | `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
+| `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 
 Configs:
 - `configs/isic2019/baseline_paper.yaml`: paper training settings on the paper split
@@ -123,6 +129,20 @@ Configs:
   `configs/isic2019/baseline_classsampler_lesion8020.yaml`: the same baselines with
   `sampler: class` (WeightedRandomSampler, inverse class frequency, with replacement;
   one epoch draws as many images as the train set has). The sampler replaces the shuffle.
+- `configs/isic2019/baseline_groupsampler_{sex,age}_{paper,lesion8020}.yaml`: the same
+  baselines with `sampler: group` on sex or on age. They are the control for FairAdaBN,
+  which uses the same sampler.
+- `configs/isic2019/fairadabn_{sex,age}_{paper,lesion8020}.yaml`: FairAdaBN routed by sex
+  or by age, with the baseline training settings and `sampler: group` on the same axis
+  (as the released code). Notes on FairAdaBN:
+  - Each BN on the main path of a residual block has one BN per group. The stem BN and the
+    shortcut BN are shared, as the paper says. The test set needs the same attribute.
+  - Loss = CE of each group (mean over its rows), summed, + `lambda_spd` x SPD (paper Eq. 4,
+    alpha = 1.0). With `spd: hard` (the paper and the released code), SPD uses argmax
+    predictions, so it has no gradient: it is logged as `train/spd` but does not change
+    training. `spd: soft` (mean softmax probabilities) is our differentiable variant.
+  - `copy_bn: false` loads only the ImageNet conv weights and keeps every BN at default
+    init, as the released code does. `copy_bn: true` copies the ImageNet BN into each group.
 
 ## References
 
@@ -132,3 +152,6 @@ Configs:
    Dermatological Image Datasets. Scientific Data, 2025.
 3. Gröger et al. CleanPatrick: A Benchmark for Image Data Cleaning. Journal of
    Data-centric Machine Learning Research, 2026.
+4. Xu, Zhao, Quan, Yao, Zhou. FairAdaBN: Mitigating Unfairness with Adaptive Batch
+   Normalization and Its Application to Dermatological Disease Classification. MICCAI 2023.
+   Code: https://github.com/XuZikang/FairAdaBN
