@@ -8,7 +8,7 @@ from scripts import config as C
 from scripts.datasets import ISIC2019_CONDITIONS, build_isic2019_loaders, isic2019_paths
 from scripts.metrics import (DEMO_PRESETS, compute_multi_demo_metrics, demos_for_dataset,
                              per_class_tpr)
-from scripts.models import build_backbone, build_fairadabn
+from scripts.models import build_arcface, build_backbone, build_fairadabn
 
 
 def seed_everything(seed):
@@ -49,6 +49,10 @@ def build_model(cfg, pretrained=None):
         return build_fairadabn(m["arch"], cfg["data"]["num_classes"],
                                num_groups=len(DEMO_PRESETS[f["attr"]]),
                                pretrained=pretrained, copy_bn=f["copy_bn"])
+    if cfg["method"] == "ArcFace":
+        a = cfg["arcface"]
+        return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
+                             s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained)
     return build_backbone(m["arch"], cfg["data"]["num_classes"], pretrained=pretrained)
 
 
