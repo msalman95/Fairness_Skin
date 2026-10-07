@@ -34,14 +34,15 @@ def build_scheduler(cfg, optimizer):
     raise ValueError(f"unknown scheduler '{s['name']}' (expected step)")
 
 
-def train_one_epoch(net, loader, optimizer, criterion, epoch, device):
+def train_one_epoch(net, loader, optimizer, criterion, epoch, device, with_labels=False):
+    """with_labels: the model takes the labels in the train forward (ArcFace margin)."""
     net.train()
     total, n = 0.0, 0
     pbar = tqdm(loader, desc=f"epoch {epoch:3d}", leave=False)
     for batch in pbar:
         img = batch["image"].to(device); y = batch["class_id"].to(device)
         optimizer.zero_grad()
-        loss = criterion(net(img), y)
+        loss = criterion(net(img, y) if with_labels else net(img), y)
         loss.backward()
         optimizer.step()
         total += loss.item() * y.size(0); n += y.size(0)
@@ -74,6 +75,10 @@ def main():
     print(f"{cfg['name']} seed {seed}: train={len(loaders['train'].dataset)} "
           + " ".join(f"{s}={len(loaders[s].dataset)}" for s in splits))
 
+    with_labels = cfg["method"] == "ArcFace"
+    if with_labels and len(loaders["train"].sampler) % cfg["train"]["batch_size"] == 1:
+        raise SystemExit("the last train batch has 1 image: the BatchNorm1d of the ArcFace head "
+                         "cannot train on it. Change train.batch_size.")
     net = E.build_model(cfg).to(device)
     criterion = nn.CrossEntropyLoss()
     optimizer = build_optimizer(cfg, net)
@@ -82,7 +87,8 @@ def main():
     best = {d: (-1.0, -1) for d in sel_keys}   # axis -> (best val group BAcc, epoch)
     for epoch in range(cfg["train"]["epochs"]):
         lr = optimizer.param_groups[0]["lr"]
-        train_loss = train_one_epoch(net, loaders["train"], optimizer, criterion, epoch, device)
+        train_loss = train_one_epoch(net, loaders["train"], optimizer, criterion, epoch, device,
+                                     with_labels)
         scheduler.step()
         res = {s: E.evaluate(net, loaders[s], cfg, device) for s in splits}
 

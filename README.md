@@ -50,6 +50,8 @@ Done:
 - [x] FairAdaBN (Xu et al., MICCAI 2023) with ResNet18: `train_fairadabn.py`,
       `test_fairadabn.py`, configs routed by sex or by age, and group-sampler baseline
       configs as its control (PR #11, #12, #13).
+- [x] ArcFace (Deng et al., CVPR 2019) baseline with `train.py` / `test.py` and a class
+      sampler, for both splits (PR #14, #15).
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -119,6 +121,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step`) |
 | `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
+| `arcface.*` | only for `method: ArcFace`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 
 Configs:
@@ -143,6 +146,15 @@ Configs:
     training. `spd: soft` (mean softmax probabilities) is our differentiable variant.
   - `copy_bn: false` loads only the ImageNet conv weights and keeps every BN at default
     init, as the released code does. `copy_bn: true` copies the ImageNet BN into each group.
+- `configs/isic2019/arcface_{paper,lesion8020}.yaml`: ArcFace with the settings of the
+  class-sampler baselines. They run with `train.py` and `test.py`. Notes on ArcFace:
+  - The last Linear of the backbone becomes a head: Dropout (0.2) -> Linear (to 128) ->
+    BatchNorm1d -> L2-norm. The logits are `s * cos(theta)` to one normalized weight
+    vector per class.
+  - Train: the true class gets the angular margin, `s * cos(theta + m)`; loss = CE.
+    Eval and test: `s * cos(theta)`, no margin, no labels.
+  - `s = 4.0` and `m = 0.1` are ours (same as our earlier ArcSubcenter run). The ArcFace
+    paper uses `s = 64` and `m = 0.5` for face recognition.
 
 ## References
 
@@ -155,3 +167,5 @@ Configs:
 4. Xu, Zhao, Quan, Yao, Zhou. FairAdaBN: Mitigating Unfairness with Adaptive Batch
    Normalization and Its Application to Dermatological Disease Classification. MICCAI 2023.
    Code: https://github.com/XuZikang/FairAdaBN
+5. Deng, Guo, Xue, Zafeiriou. ArcFace: Additive Angular Margin Loss for Deep Face
+   Recognition. CVPR 2019.
