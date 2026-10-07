@@ -8,7 +8,7 @@ from scripts import config as C
 from scripts.datasets import ISIC2019_CONDITIONS, build_isic2019_loaders, isic2019_paths
 from scripts.metrics import (DEMO_PRESETS, compute_multi_demo_metrics, demos_for_dataset,
                              per_class_tpr)
-from scripts.models import build_backbone
+from scripts.models import build_backbone, build_fairadabn
 
 
 def seed_everything(seed):
@@ -43,8 +43,13 @@ def build_loaders(cfg):
 
 def build_model(cfg, pretrained=None):
     m = cfg["model"]
-    return build_backbone(m["arch"], cfg["data"]["num_classes"],
-                          pretrained=m["pretrained"] if pretrained is None else pretrained)
+    pretrained = m["pretrained"] if pretrained is None else pretrained
+    if cfg["method"] == "FairAdaBN":
+        f = cfg["fairadabn"]
+        return build_fairadabn(m["arch"], cfg["data"]["num_classes"],
+                               num_groups=len(DEMO_PRESETS[f["attr"]]),
+                               pretrained=pretrained, copy_bn=f["copy_bn"])
+    return build_backbone(m["arch"], cfg["data"]["num_classes"], pretrained=pretrained)
 
 
 def group_bacc(lab, pred, groups):
@@ -64,14 +69,20 @@ def group_bacc(lab, pred, groups):
 
 
 @torch.no_grad()
-def evaluate(net, loader, cfg, device):
-    """Metrics for the selected axes only; per-class TPR if the config asks for it."""
+def evaluate(net, loader, cfg, device, predict=None):
+    """Metrics for the selected axes only; per-class TPR if the config asks for it.
+
+    predict(net, batch) -> logits in batch row order. Default: net(images).
+    Methods that need more than the images (e.g. FairAdaBN's group) give their own.
+    """
+    if predict is None:
+        predict = lambda net, batch: net(batch["image"].to(device))
     demos = C.demos(cfg)
     num_classes = cfg["data"]["num_classes"]
     net.eval()
     P, L, G = [], [], {d: [] for d in demos}
     for batch in loader:
-        P.append(net(batch["image"].to(device)).argmax(1).cpu()); L.append(batch["class_id"])
+        P.append(predict(net, batch).argmax(1).cpu()); L.append(batch["class_id"])
         for d, col in demos.items():
             G[d].append(batch[col])
     pred = torch.cat(P).numpy(); lab = torch.cat(L).numpy()

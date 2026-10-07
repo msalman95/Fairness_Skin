@@ -26,7 +26,12 @@ SCHEMA = {
     "metrics": {"save_per_class_tpr": None, "skip_empty_classes": None},
     "output_root": None,
 }
+# Sections that only some methods have: method -> {section: schema}.
+METHOD_SCHEMA = {
+    "FairAdaBN": {"fairadabn": {"attr": None, "spd": None, "lambda_spd": None, "copy_bn": None}},
+}
 SAMPLERS = ("none", "class", "group")
+SPD_MODES = ("hard", "soft", "off")
 
 
 def _check_keys(cfg, schema, where="config"):
@@ -53,7 +58,7 @@ def _set(cfg, dotted, value):
 
 
 def validate(cfg):
-    _check_keys(cfg, SCHEMA)
+    _check_keys(cfg, {**SCHEMA, **METHOD_SCHEMA.get(cfg.get("method"), {})})
     d = cfg["data"]
     demos = demos_for_dataset(d["dataset"])       # also stops on an unknown dataset
     if d["split"] not in ISIC2019_CONDITIONS:
@@ -69,6 +74,18 @@ def validate(cfg):
         raise ValueError(f"sampler must be one of {SAMPLERS}, got {cfg['sampler']!r}")
     if cfg["sampler_attr"] not in demos:
         raise ValueError(f"sampler_attr '{cfg['sampler_attr']}' not in {list(demos)}")
+    if cfg["method"] == "FairAdaBN":
+        f = cfg["fairadabn"]
+        if f["attr"] not in demos:
+            raise ValueError(f"fairadabn.attr '{f['attr']}' not in {list(demos)}")
+        if f["spd"] not in SPD_MODES:
+            raise ValueError(f"fairadabn.spd must be one of {SPD_MODES}, got {f['spd']!r}")
+        if not isinstance(f["copy_bn"], bool):
+            raise ValueError(f"fairadabn.copy_bn must be true or false, got {f['copy_bn']!r}")
+        if cfg["sampler"] == "group" and cfg["sampler_attr"] != f["attr"]:
+            raise ValueError(f"sampler: group balances '{cfg['sampler_attr']}', but FairAdaBN "
+                             f"routes by '{f['attr']}'; set sampler_attr: {f['attr']}")
+        f["lambda_spd"] = float(f["lambda_spd"])
     # PyYAML reads "1e-4" (no dot) as a string; make the numbers numbers.
     opt, sch = cfg["train"]["optimizer"], cfg["train"]["scheduler"]
     opt["lr"], opt["weight_decay"] = float(opt["lr"]), float(opt["weight_decay"])

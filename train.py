@@ -55,6 +55,8 @@ def save_ckpt(net, path, cfg, epoch, **extra):
 
 def main():
     cfg = C.from_args(C.parser("Train a baseline from a YAML config.").parse_args())
+    if cfg["method"] == "FairAdaBN":
+        raise SystemExit("this is a FairAdaBN config: run train_fairadabn.py")
     seed, num_classes = cfg["seed"], cfg["data"]["num_classes"]
     device = E.get_device(cfg)
     out = C.out_dir(cfg)
