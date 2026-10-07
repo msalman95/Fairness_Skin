@@ -1,0 +1,60 @@
+# FairAdaBN (Xu et al., MICCAI 2023), BN routed by age, on the ISIC 2019 "paper" split (60/20/20, seed 4242).
+# Same training settings as the baseline configs (ResNet18, Adam 1e-4, wd 1e-4,
+# StepLR(160, 0.1), 200 epochs, batch 256), with a group sampler on the routing
+# axis, as in the released FairAdaBN code.
+# Run:  python train_fairadabn.py --config configs/isic2019/fairadabn_age_paper.yaml --seed 42
+#       python test_fairadabn.py  --config configs/isic2019/fairadabn_age_paper.yaml --seed 42
+
+name: fairadabn_age_paper      # output folder: outputs/<dataset>/<split>/<name>/
+method: FairAdaBN
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: isic2019            # only isic2019 for now
+  root: /local/scratch/datasets/Medical/ISIC2019   # split CSVs, image folders, hold-out CSV
+  split: paper                 # paper (val + test + hold_out_test_set) | lesion8020 (val + hold_out_test_set)
+  num_classes: 8
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  sex: Male
+  age: Young
+
+# FairAdaBN: one BN set per group of `attr` on the main path of each block; the
+# test set needs the same attribute. Defaults follow the released code.
+fairadabn:
+  attr: age                    # sex | age: the axis that picks the BN set (= sampler_attr)
+  spd: hard                    # hard (paper Eq. 4, argmax: no gradient, only logged) | soft (ours) | off
+  lambda_spd: 1.0              # weight of SPD (paper: alpha = 1.0)
+  copy_bn: false               # false: ImageNet conv weights only, BN at default init (released code)
+
+sampler: group                 # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: age              # axis for sampler: group (also the dataset's "sensitive" key)
+
+model:
+  arch: resnet18               # resnet18 | vgg11_bn
+  pretrained: true             # ImageNet (torchvision IMAGENET1K_V1)
+
+train:
+  epochs: 200
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  scheduler:
+    name: step                 # StepLR, stepped once per epoch
+    step_size: 160
+    gamma: 0.1
+
+metrics:
+  save_per_class_tpr: false    # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
+
+output_root: outputs
