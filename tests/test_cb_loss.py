@@ -69,9 +69,10 @@ def test_loss_errors(counts, beta):
 def test_cb_configs_differ_only_in_name_sampler_loss(split):
     cb, base = raw(f"arcface_cb_{split}"), raw(f"arcface_{split}")
     assert cb["name"] == f"arcface_cb_{split}" and cb["sampler"] == "none" and cb["train"]["shuffle"]
-    assert cb["loss"] == {"name": "cb", "cb_beta": 0.9999}
+    assert cb["loss"] == {"name": "cb", "beta": 0.9999}
     for c in (cb, base):
-        c.pop("name"); c.pop("sampler"); c["loss"].pop("name")
+        c.pop("name"); c.pop("sampler")
+    assert base.pop("loss") == {"name": "ce"}; cb.pop("loss")
     assert cb == base
 
 
@@ -84,8 +85,10 @@ def test_all_configs_validate_and_only_cb_configs_use_cb():
 @pytest.mark.parametrize("name, change, msg", [
     ("arcface_cb_paper", lambda c: c.pop("loss"), "missing keys"),
     ("arcface_cb_paper", lambda c: c["loss"].update(name="focal"), "loss.name"),
-    ("arcface_cb_paper", lambda c: c["loss"].update(cb_beta=1.0), "loss.cb_beta"),
-    ("fairadabn_sex_paper", lambda c: c["loss"].update(name="cb"), "FairAdaBN"),
+    ("arcface_cb_paper", lambda c: c["loss"].update(beta=1.0), "loss.beta"),
+    ("arcface_cb_paper", lambda c: c["loss"].pop("beta"), "missing keys"),
+    ("arcface_paper", lambda c: c["loss"].update(beta=0.9999), "unknown keys"),
+    ("fairadabn_sex_paper", lambda c: c["loss"].update(name="cb", beta=0.9999), "FairAdaBN"),
 ])
 def test_loss_config_errors(name, change, msg):
     cfg = raw(name)
@@ -109,7 +112,8 @@ def test_build_criterion_counts_train_classes_in_class_order():
 def test_baseline_cb_configs_differ_only_in_name_and_loss(split):
     cb, base = raw(f"baseline_cb_{split}"), raw(f"baseline_{split}")
     assert cb["name"] == f"baseline_cb_{split}" and cb["sampler"] == "none"
-    assert cb["loss"] == {"name": "cb", "cb_beta": 0.9999}
+    assert cb["loss"] == {"name": "cb", "beta": 0.9999}
     for c in (cb, base):
-        c.pop("name"); c["loss"].pop("name")
+        c.pop("name")
+    assert base.pop("loss") == {"name": "ce"}; cb.pop("loss")
     assert cb == base

@@ -19,7 +19,7 @@ SCHEMA = {
              "crop_size": None, "num_workers": None},
     "select": None,
     "sampler": None, "sampler_attr": None,
-    "loss": {"name": None, "cb_beta": None},
+    "loss": {"name": None},
     "model": {"arch": None, "pretrained": None},
     "train": {"epochs": None, "batch_size": None, "shuffle": None,
               "optimizer": {"name": None, "lr": None, "weight_decay": None},
@@ -34,7 +34,8 @@ METHOD_SCHEMA = {
 }
 SAMPLERS = ("none", "class", "group")
 SPD_MODES = ("hard", "soft", "off")
-LOSSES = ("ce", "cb")
+# Loss name -> its extra keys in the loss section (only the loss that uses a key has it).
+LOSS_SCHEMA = {"ce": {}, "cb": {"beta": None}}
 
 
 def _check_keys(cfg, schema, where="config"):
@@ -61,7 +62,12 @@ def _set(cfg, dotted, value):
 
 
 def validate(cfg):
-    _check_keys(cfg, {**SCHEMA, **METHOD_SCHEMA.get(cfg.get("method"), {})})
+    schema = {**SCHEMA, **METHOD_SCHEMA.get(cfg.get("method"), {})}
+    loss_name = cfg["loss"].get("name") if isinstance(cfg.get("loss"), dict) else None
+    if loss_name is not None and loss_name not in LOSS_SCHEMA:
+        raise ValueError(f"loss.name must be one of {list(LOSS_SCHEMA)}, got {loss_name!r}")
+    schema["loss"] = {"name": None, **LOSS_SCHEMA.get(loss_name, {})}
+    _check_keys(cfg, schema)
     d = cfg["data"]
     demos = demos_for_dataset(d["dataset"])       # also stops on an unknown dataset
     if d["split"] not in ISIC2019_CONDITIONS:
@@ -78,11 +84,10 @@ def validate(cfg):
     if cfg["sampler_attr"] not in demos:
         raise ValueError(f"sampler_attr '{cfg['sampler_attr']}' not in {list(demos)}")
     loss = cfg["loss"]
-    if loss["name"] not in LOSSES:
-        raise ValueError(f"loss.name must be one of {LOSSES}, got {loss['name']!r}")
-    loss["cb_beta"] = float(loss["cb_beta"])
-    if not 0.0 <= loss["cb_beta"] < 1.0:
-        raise ValueError(f"loss.cb_beta must be in [0, 1), got {loss['cb_beta']}")
+    if loss["name"] == "cb":
+        loss["beta"] = float(loss["beta"])
+        if not 0.0 <= loss["beta"] < 1.0:
+            raise ValueError(f"loss.beta must be in [0, 1), got {loss['beta']}")
     if cfg["method"] == "FairAdaBN":
         if loss["name"] != "ce":
             raise ValueError("FairAdaBN has its own CE + SPD loss: set loss.name: ce")
