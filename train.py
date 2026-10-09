@@ -1,10 +1,11 @@
-"""Train a model from a YAML config (any method: Vanilla, ArcFace, FairAdaBN).
+"""Train a model from a YAML config (any method: Vanilla, ArcFace, FairAdaBN, GIM).
 
     python train.py --config configs/isic2019/baseline_paper.yaml --seed 42 [--device cuda:0]
                     [--set train.epochs=1 model.arch=vgg11_bn ...]
 
 The parts of a training step and of a prediction that change between methods (the
-forward pass, the loss, the eval forward pass) are in scripts/methods.py.
+forward pass, the loss, the eval forward pass, and a prepare step before the first
+epoch: GIM loads its stage 1 model and finds its masks there) are in scripts/methods.py.
 
 Each epoch logs the metrics of every eval split (val, test for the "paper" split,
 hold_out_test_set) for the axes in `select`. One checkpoint is kept for each val
@@ -22,7 +23,7 @@ from tqdm import tqdm
 
 from scripts import config as C
 from scripts import engine as E
-from scripts.methods import get_method
+from scripts.methods import METHODS, get_method
 from scripts.metrics import save_metrics, save_per_class_tpr
 
 
@@ -34,10 +35,13 @@ def build_optimizer(cfg, net):
 
 
 def build_scheduler(cfg, optimizer):
+    """StepLR, or None for scheduler name none (constant lr)."""
     s = cfg["train"]["scheduler"]
     if s["name"] == "step":
         return torch.optim.lr_scheduler.StepLR(optimizer, s["step_size"], s["gamma"])
-    raise ValueError(f"unknown scheduler '{s['name']}' (expected step)")
+    if s["name"] == "none":
+        return None
+    raise ValueError(f"unknown scheduler '{s['name']}' (expected step | none)")
 
 
 def train_one_epoch(net, loader, optimizer, method, epoch, device):
@@ -93,7 +97,7 @@ def main():
     splits = E.eval_splits(cfg)
 
     E.seed_everything(seed)
-    loaders = E.build_loaders(cfg)
+    loaders = E.build_loaders(cfg, train_eval=METHODS[cfg["method"]].needs_train_eval)
     assert loaders["train_df"].class_id.nunique() == num_classes, "split is missing classes"
 
     net = E.build_model(cfg).to(device)
@@ -101,6 +105,7 @@ def main():
     print(f"{cfg['name']} seed {seed}: train={len(loaders['train'].dataset)} "
           + " ".join(f"{s}={len(loaders[s].dataset)}" for s in splits) + method.describe())
     method.check(loaders)
+    method.prepare(net, loaders, out)
     optimizer = build_optimizer(cfg, net)
     scheduler = build_scheduler(cfg, optimizer)
 
@@ -108,7 +113,8 @@ def main():
     for epoch in range(cfg["train"]["epochs"]):
         lr = optimizer.param_groups[0]["lr"]
         tr = train_one_epoch(net, loaders["train"], optimizer, method, epoch, device)
-        scheduler.step()
+        if scheduler is not None:
+            scheduler.step()
         res = {s: E.evaluate(net, loaders[s], cfg, device, predict=method.predict) for s in splits}
 
         combined = {f"train/{k}": v for k, v in tr.items()}

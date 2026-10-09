@@ -269,7 +269,7 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
                            hold_out_image_dir=HOLD_OUT_TEST_IMAGE_DIR,
                            train_shuffle=False, sampler="none", sampler_attr="sex_binary",
                            seed=4242,
-                           image_size=128, crop_size=112, check_hash=True):
+                           image_size=128, crop_size=112, check_hash=True, train_eval=False):
     """DataLoaders for one condition, with the paper's augmentation on train.
 
     Returns a dict with the condition's splits ("train", "val"[, "test"]),
@@ -281,6 +281,8 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
     sampler: "none" | "class" (inverse class frequency, as get_weighted_sampler in
     the paper code) | "group" (inverse frequency of sampler_attr, e.g. sex_binary).
     A sampler overrides shuffle.
+    train_eval=True also gives "train_eval": the train split with the eval transform,
+    in row order (for methods that score the train images, e.g. GIM).
     """
     if condition not in ISIC2019_CONDITIONS:
         raise ValueError(f"condition must be one of {list(ISIC2019_CONDITIONS)}, got {condition!r}")
@@ -311,6 +313,8 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
                                 shuffle=train_shuffle and smp is None,
                                 generator=gen, **kw)
         out["train_df"] = ds.df
+        if train_eval:
+            out["train_eval"] = eval_loader(df, image_dir)
     if hold_out_test_set:
         out["hold_out_test_set"] = eval_loader(load_hold_out_test_set(hold_out_csv),
                                                hold_out_image_dir)

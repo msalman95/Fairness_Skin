@@ -222,3 +222,42 @@ def build_arcface(arch: str, num_classes: int, embedding_dim: int = 128, s: floa
     else:                                                          # vgg11_bn
         bb.classifier[-1] = ArcHead(bb.classifier[-1].in_features, embedding_dim, dropout)
     return ArcFaceModel(bb, num_classes, embedding_dim, s=s, m=m)
+
+
+# ---------------- GIM: group channel masks ----------------
+# Paper: "Group-Conditioned Representation Modulation for Fair Skin Disease Diagnosis".
+# Reference code: github.com/Gracellgg/Group-Interference-Marking (ResNetMask in
+# train_mask_resnet.py). The GIM method in scripts/methods.py finds the masks from the
+# channel scores of a trained (stage 1) model.
+
+class MaskedResNet18(nn.Module):
+    """torchvision ResNet18 whose layer4 output is multiplied by the channel mask of the
+    group of each image. forward(x, group) -> logits; group: (B,) ints.
+
+    masks: (num_groups, 512) buffer, 1 = keep, 0 = masked. It starts as all ones and is
+    saved in the state dict, so a checkpoint holds its masks. The stage 1 weights load
+    into `.net` (the keys of a plain build_backbone resnet18).
+    """
+
+    def __init__(self, net, num_groups):
+        super().__init__()
+        self.net = net
+        self.register_buffer("masks", torch.ones(num_groups, net.fc.in_features))
+
+    def layer4(self, x):
+        """layer4 output (B, 512, H, W), with no mask."""
+        n = self.net
+        x = n.maxpool(n.relu(n.bn1(n.conv1(x))))
+        return n.layer4(n.layer3(n.layer2(n.layer1(x))))
+
+    def forward(self, x, group):
+        x = self.layer4(x) * self.masks[group].view(-1, self.masks.size(1), 1, 1)
+        return self.net.fc(torch.flatten(self.net.avgpool(x), 1))
+
+
+def build_gim(arch: str, num_classes: int, num_groups: int = 2):
+    """GIM model. arch: 'resnet18' only (for now). No ImageNet weights: GIM starts
+    from a stage 1 checkpoint (methods.GIM.prepare)."""
+    if arch.lower() != "resnet18":
+        raise ValueError(f"GIM: unknown arch '{arch}' (expected resnet18)")
+    return MaskedResNet18(build_backbone(arch, num_classes, pretrained=False), num_groups)
