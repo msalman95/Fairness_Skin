@@ -1,9 +1,10 @@
 """Evaluate the saved checkpoints of a run (made by train.py) on its test sets.
 
     python test.py --config configs/isic2019/baseline_paper.yaml --seed 42
-                   [--ckpt best_sex best_age last | path/to/model.pth] [--splits test hold_out_test_set]
+                   [--ckpt best_bacc best_sex last | path/to/model.pth] [--splits test hold_out_test_set]
 
-Default checkpoints: best_<axis> for each axis in `select`, plus last.
+Default checkpoints: every best_* checkpoint train.py saves (best_acc, best_bacc, best_f1,
+best_<axis> for each axis in `select`), plus last.
 Default splits: every eval split except val ("paper": test + hold_out_test_set;
 "lesion8020": hold_out_test_set, which is its test set).
 Writes one JSONL row per (checkpoint, split) to test_seed<seed>.txt in the run folder.
@@ -29,7 +30,7 @@ def run(cfg, args, make_predict=None):
         if s not in all_splits:
             raise ValueError(f"split '{s}' not in {all_splits} for split condition {cfg['data']['split']}")
 
-    names = args.ckpt or [f"best_{d}" for d in cfg["select"]] + ["last"]
+    names = args.ckpt or list(E.select_keys(cfg)) + ["last"]
     ckpts = {n: n if n.endswith(".pth") else os.path.join(out, f"{n}_seed{seed}.pth") for n in names}
     for n, path in ckpts.items():
         if not os.path.exists(path):
@@ -58,7 +59,7 @@ def run(cfg, args, make_predict=None):
 
 def parser(description):
     p = C.parser(description)
-    p.add_argument("--ckpt", nargs="*", help="checkpoint names (best_sex, last, ...) or .pth paths")
+    p.add_argument("--ckpt", nargs="*", help="checkpoint names (best_bacc, best_sex, last, ...) or .pth paths")
     p.add_argument("--splits", nargs="*", help="splits to evaluate (default: all except val)")
     return p
 

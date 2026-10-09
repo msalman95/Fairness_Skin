@@ -1,7 +1,7 @@
 """Evaluate the saved checkpoints of a FairAdaBN run (made by train_fairadabn.py).
 
     python test_fairadabn.py --config configs/isic2019/fairadabn_sex_paper.yaml --seed 42
-                             [--ckpt best_sex best_age last | path/to/model.pth] [--splits test hold_out_test_set]
+                             [--ckpt best_bacc best_sex last | path/to/model.pth] [--splits test hold_out_test_set]
 
 FairAdaBN needs the sensitive attribute at test time: each image goes through the
 BN of its group on the fairadabn.attr axis. Everything else is as in test.py
