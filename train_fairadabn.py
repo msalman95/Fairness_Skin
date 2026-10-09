@@ -9,19 +9,19 @@ lambda_spd * SPD (scripts/fairadabn.py). With spd: hard (paper, released code) t
 SPD term uses argmax, so it has no gradient: it is logged, but does not change training.
 
 Logging, checkpoints and selection are as in train.py: every eval split is logged
-every epoch, best_<axis> is the best val BAcc of the group given in `select`, and
-last is the last epoch. The log also has train/ce and train/spd.
+every epoch, best_acc, best_bacc and best_f1 are the best val Accuracy, BAcc and F1,
+best_<axis> is the best val BAcc of the group given in `select`, and last is the last epoch. The log also has train/ce and train/spd.
 """
 import os
 
-import numpy as np, torch, yaml
+import torch, yaml
 from tqdm import tqdm
 
 from scripts import config as C
 from scripts import engine as E
 from scripts import fairadabn as FA
 from scripts.metrics import save_metrics, save_per_class_tpr
-from train import build_optimizer, build_scheduler, save_ckpt
+from train import build_optimizer, build_scheduler, save_best, save_ckpt, summary
 
 
 def train_one_epoch(net, loader, optimizer, cfg, epoch, device):
@@ -58,7 +58,6 @@ def main():
         yaml.safe_dump(cfg, f, sort_keys=False)
     log_path = os.path.join(out, f"log_seed{seed}.txt")
     tpr_path = os.path.join(out, f"per_class_tpr_seed{seed}.txt")
-    sel_keys = {d: f"{d}/{g}_BAcc" for d, g in cfg["select"].items()}
     splits = E.eval_splits(cfg)
 
     E.seed_everything(seed)
@@ -73,7 +72,7 @@ def main():
     scheduler = build_scheduler(cfg, optimizer)
     predict = FA.make_predict(cfg, device)
 
-    best = {d: (-1.0, -1) for d in sel_keys}   # axis -> (best val group BAcc, epoch)
+    best = {n: (-1.0, -1) for n in E.select_keys(cfg)}   # ckpt name -> (best val value, epoch)
     for epoch in range(cfg["train"]["epochs"]):
         lr = optimizer.param_groups[0]["lr"]
         tr = train_one_epoch(net, loaders["train"], optimizer, cfg, epoch, device)
@@ -89,21 +88,13 @@ def main():
             save_per_class_tpr({s: tpr for s, (_, tpr) in res.items()}, tpr_path, **meta)
 
         save_ckpt(net, os.path.join(out, f"last_seed{seed}.pth"), cfg, epoch)
-        tag = ""
-        for d, k in sel_keys.items():
-            sel = res["val"][0][k]
-            if not np.isnan(sel) and sel > best[d][0]:
-                best[d] = (sel, epoch)
-                save_ckpt(net, os.path.join(out, f"best_{d}_seed{seed}.pth"), cfg, epoch,
-                          select_key=f"val/{k}", select_value=float(sel))
-                tag += f"  <- best {d}"
+        tag = save_best(net, res["val"][0], best, out, cfg, epoch)
         print(f"epoch {epoch:3d} | ce {tr['ce']:.4f} spd {tr['spd']:.4f} | "
               f"{'val':<17} {E.fmt(res['val'][0], cfg)}{tag}")
         for s in splits[1:]:
             print(f"{'':35}| {s:<17} {E.fmt(res[s][0], cfg)}")
 
-    summary = "; ".join(f"{sel_keys[d]} {v:.4f} at epoch {e}" for d, (v, e) in best.items())
-    print(f"done (seed {seed}). best val {summary}; weights + log in '{out}'")
+    print(f"done (seed {seed}). best val {summary(best, cfg)}; weights + log in '{out}'")
 
 
 if __name__ == "__main__":

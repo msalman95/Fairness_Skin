@@ -44,6 +44,8 @@ Done:
 - [x] Models: ResNet18 and VGG11-BN, ImageNet-pretrained (PR #3).
 - [x] Paper baseline: paper settings with batch 256 and a shuffled train loader. Best
       models by val Male BAcc and val Young BAcc, plus the last epoch (PR #4, #5).
+- [x] One checkpoint for each val stopping criterion: best val Acc, BAcc and F1, best
+      val BAcc of each group in `select`, and the last epoch.
 - [x] YAML configs, with `train.py` and `test.py` in place of `ISIC_2019/baseline.py`,
       and a sampler option (none, class or group) (PR #7).
 - [x] Class-sampler baseline configs for both splits.
@@ -108,7 +110,8 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 - FairAdaBN configs (`method: FairAdaBN`) run with `train_fairadabn.py` and
   `test_fairadabn.py`, with the same arguments. `train.py` and `test.py` stop on them.
 - Outputs go to `outputs/<dataset>/<split>/<name>/`: `log_seed*.txt` (one JSONL row per
-  epoch for every eval split), `best_<axis>_seed*.pth`, `last_seed*.pth`,
+  epoch for every eval split), one checkpoint per val stopping criterion
+  (`best_acc`, `best_bacc`, `best_f1`, `best_<axis>` and `last`, as `<name>_seed*.pth`),
   `config_seed*.yaml` (the resolved config) and, from `test.py`, `test_seed*.txt`.
 
 ### Config keys

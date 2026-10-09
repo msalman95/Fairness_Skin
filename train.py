@@ -4,9 +4,11 @@
                     [--set train.epochs=1 model.arch=vgg11_bn ...]
 
 Each epoch logs the metrics of every eval split (val, test for the "paper" split,
-hold_out_test_set) for the axes in `select`. For each axis in `select`, the model
-with the best val balanced accuracy of the given group is saved as
-best_<axis>_seed<seed>.pth; the last epoch is saved as last_seed<seed>.pth.
+hold_out_test_set) for the axes in `select`. One checkpoint is kept for each val
+stopping criterion (scripts/engine.py select_keys): best_acc, best_bacc and best_f1
+(best val Accuracy, Balanced_accuracy, macro F1_score), and best_<axis> for each axis
+in `select` (best val BAcc of the given group). The first epoch wins ties. The last
+epoch is saved as last. Files are <name>_seed<seed>.pth.
 Outputs go to <output_root>/<dataset>/<split>/<name>/, with the resolved config.
 """
 import os
@@ -67,6 +69,25 @@ def save_ckpt(net, path, cfg, epoch, **extra):
     torch.save({"model": net.state_dict(), "epoch": epoch, "config": cfg, **extra}, path)
 
 
+def save_best(net, val_metrics, best, out, cfg, epoch):
+    """Save each best_* checkpoint whose val metric beats its best so far.
+    best: checkpoint name -> (val value, epoch), updated in place. Returns the log tag."""
+    improved = []
+    for name, k in E.select_keys(cfg).items():
+        v = val_metrics[k]
+        if not np.isnan(v) and v > best[name][0]:
+            best[name] = (v, epoch)
+            save_ckpt(net, os.path.join(out, f"{name}_seed{cfg['seed']}.pth"), cfg, epoch,
+                      select_key=f"val/{k}", select_value=float(v))
+            improved.append(name[len("best_"):])
+    return f"  <- best {','.join(improved)}" if improved else ""
+
+
+def summary(best, cfg):
+    keys = E.select_keys(cfg)
+    return "; ".join(f"{keys[n]} {v:.4f} at epoch {e}" for n, (v, e) in best.items())
+
+
 def main():
     cfg = C.from_args(C.parser("Train a baseline from a YAML config.").parse_args())
     if cfg["method"] == "FairAdaBN":
@@ -79,7 +100,6 @@ def main():
         yaml.safe_dump(cfg, f, sort_keys=False)
     log_path = os.path.join(out, f"log_seed{seed}.txt")
     tpr_path = os.path.join(out, f"per_class_tpr_seed{seed}.txt")
-    sel_keys = {d: f"{d}/{g}_BAcc" for d, g in cfg["select"].items()}
     splits = E.eval_splits(cfg)
 
     E.seed_everything(seed)
@@ -97,7 +117,7 @@ def main():
     optimizer = build_optimizer(cfg, net)
     scheduler = build_scheduler(cfg, optimizer)
 
-    best = {d: (-1.0, -1) for d in sel_keys}   # axis -> (best val group BAcc, epoch)
+    best = {n: (-1.0, -1) for n in E.select_keys(cfg)}   # ckpt name -> (best val value, epoch)
     for epoch in range(cfg["train"]["epochs"]):
         lr = optimizer.param_groups[0]["lr"]
         train_loss = train_one_epoch(net, loaders["train"], optimizer, criterion, epoch, device,
@@ -114,20 +134,12 @@ def main():
             save_per_class_tpr({s: tpr for s, (_, tpr) in res.items()}, tpr_path, **meta)
 
         save_ckpt(net, os.path.join(out, f"last_seed{seed}.pth"), cfg, epoch)
-        tag = ""
-        for d, k in sel_keys.items():
-            sel = res["val"][0][k]
-            if not np.isnan(sel) and sel > best[d][0]:
-                best[d] = (sel, epoch)
-                save_ckpt(net, os.path.join(out, f"best_{d}_seed{seed}.pth"), cfg, epoch,
-                          select_key=f"val/{k}", select_value=float(sel))
-                tag += f"  <- best {d}"
+        tag = save_best(net, res["val"][0], best, out, cfg, epoch)
         print(f"epoch {epoch:3d} | loss {train_loss:.4f} | {'val':<17} {E.fmt(res['val'][0], cfg)}{tag}")
         for s in splits[1:]:
             print(f"{'':27}| {s:<17} {E.fmt(res[s][0], cfg)}")
 
-    summary = "; ".join(f"{sel_keys[d]} {v:.4f} at epoch {e}" for d, (v, e) in best.items())
-    print(f"done (seed {seed}). best val {summary}; weights + log in '{out}'")
+    print(f"done (seed {seed}). best val {summary(best, cfg)}; weights + log in '{out}'")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,19 @@ from scripts.metrics import (DEMO_PRESETS, compute_multi_demo_metrics, demos_for
 from scripts.models import build_arcface, build_backbone, build_fairadabn
 
 
+# Overall val metrics used as stopping criteria: checkpoint best_<name> keeps the epoch
+# with the highest val value of that metric (no worst-group criterion).
+SELECT_OVERALL = {"acc": "Accuracy", "bacc": "Balanced_accuracy", "f1": "F1_score"}
+
+
+def select_keys(cfg):
+    """Checkpoint name -> val metric key that picks it (higher is better): best_acc, best_bacc,
+    best_f1, then best_<axis> (val BAcc of the group in `select`) for each axis in `select`."""
+    keys = {f"best_{n}": k for n, k in SELECT_OVERALL.items()}
+    keys.update({f"best_{d}": f"{d}/{g}_BAcc" for d, g in cfg["select"].items()})
+    return keys
+
+
 def seed_everything(seed):
     random.seed(seed); np.random.seed(seed)
     torch.manual_seed(seed); torch.cuda.manual_seed_all(seed)
