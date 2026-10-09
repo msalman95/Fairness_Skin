@@ -120,7 +120,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `data.split` | `paper` (60/20/20: val, test, hold_out_test_set) or `lesion8020` (80/20 by lesion: val, hold_out_test_set as the test set) |
 | `select` | axis -> group, e.g. `{sex: Male, age: Young}`. Each axis gets `best_<axis>` (best val BAcc of that group). Only these axes are logged. |
 | `sampler` | `none`, `class` (inverse class frequency) or `group` (inverse frequency of `sampler_attr`) |
-| `loss.*` | `name`: `ce` (cross-entropy) or `cb` (class-balanced CE, Cui et al. 2019; not for FairAdaBN); `cb_beta`: beta of the class weights, used only with `cb` |
+| `loss.*` | `name`: `ce` (cross-entropy) or `cb` (class-balanced CE, Cui et al. 2019; not for FairAdaBN); `beta`: beta of the class weights, only in configs with `name: cb` |
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step`) |
 | `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |

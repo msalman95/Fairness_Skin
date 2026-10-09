@@ -34,8 +34,8 @@ def build_criterion(cfg, train_df):
     if loss["name"] == "ce":
         return nn.CrossEntropyLoss()
     counts = train_df.class_id.value_counts().reindex(range(cfg["data"]["num_classes"]), fill_value=0)
-    criterion = ClassBalancedCELoss(counts.tolist(), beta=loss["cb_beta"])
-    print(f"class-balanced CE (beta {loss['cb_beta']}): train images per class {counts.tolist()}, "
+    criterion = ClassBalancedCELoss(counts.tolist(), beta=loss["beta"])
+    print(f"class-balanced CE (beta {loss['beta']}): train images per class {counts.tolist()}, "
           f"weights {[round(w, 4) for w in criterion.class_weights.tolist()]}")
     return criterion
 

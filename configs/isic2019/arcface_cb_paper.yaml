@@ -37,7 +37,7 @@ sampler_attr: sex              # axis for sampler: group (also the dataset's "se
 
 loss:
   name: cb                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
-  cb_beta: 0.9999              # cb only: class weight (1 - beta) / (1 - beta^n), n = train images of the class
+  beta: 0.9999                 # class weight (1 - beta) / (1 - beta^n), n = train images of the class
 
 model:
   arch: resnet18               # resnet18 | vgg11_bn
