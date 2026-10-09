@@ -100,3 +100,30 @@ class Orthogonality_Loss(torch.nn.Module):
     '''
     def forward(self, z_t, z_s):
         return (z_t * z_s).sum(dim=1).pow(2).mean()
+
+class ClassBalancedCELoss(torch.nn.Module):
+    '''
+    Class-balanced softmax cross-entropy (Cui et al., "Class-Balanced Loss Based on
+    Effective Number of Samples", CVPR 2019). Not "Balanced Softmax" (Ren et al., 2020).
+    Class weight (1 - beta) / (1 - beta^n_c), normalized to sum to num_classes, as in the
+    official code. Reduction: sum of weighted per-sample CE divided by the batch size, as in
+    the official code (up to its constant 1/C); not the PyTorch weighted mean, which divides
+    by the sum of the batch weights.
+    samples_per_cls: train images per class, index = class id (train split only).
+    '''
+    def __init__(self, samples_per_cls, beta=0.9999):
+        super(ClassBalancedCELoss, self).__init__()
+        n = torch.as_tensor(samples_per_cls, dtype=torch.float64)
+        if n.dim() != 1 or (n <= 0).any():
+            raise ValueError(f"samples_per_cls must be 1-D and > 0 for every class, got {n.tolist()}")
+        if not 0.0 <= beta < 1.0:
+            raise ValueError(f"beta must be in [0, 1), got {beta}")
+        self.beta = beta
+        weights = (1.0 - beta) / (1.0 - torch.pow(torch.tensor(beta, dtype=torch.float64), n))
+        weights = weights / weights.sum() * len(n)
+        self.register_buffer("class_weights", weights.float())
+
+    def forward(self, logits, targets):
+        # logits (bs, C), targets (bs) class indices
+        ce = F.cross_entropy(logits, targets, reduction="none")
+        return (self.class_weights[targets] * ce).mean()

@@ -52,6 +52,8 @@ Done:
       configs as its control (PR #11, #12, #13).
 - [x] ArcFace (Deng et al., CVPR 2019) baseline with `train.py` / `test.py` and a class
       sampler, for both splits (PR #14, #15).
+- [x] ArcFace with the class-balanced CE loss (Cui et al., CVPR 2019) and no sampler,
+      for both splits.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -118,6 +120,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `data.split` | `paper` (60/20/20: val, test, hold_out_test_set) or `lesion8020` (80/20 by lesion: val, hold_out_test_set as the test set) |
 | `select` | axis -> group, e.g. `{sex: Male, age: Young}`. Each axis gets `best_<axis>` (best val BAcc of that group). Only these axes are logged. |
 | `sampler` | `none`, `class` (inverse class frequency) or `group` (inverse frequency of `sampler_attr`) |
+| `loss.*` | `name`: `ce` (cross-entropy) or `cb` (class-balanced CE, Cui et al. 2019; not for FairAdaBN); `cb_beta`: beta of the class weights, used only with `cb` |
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step`) |
 | `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
@@ -155,6 +158,17 @@ Configs:
     Eval and test: `s * cos(theta)`, no margin, no labels.
   - `s = 4.0` and `m = 0.1` are ours (same as our earlier ArcSubcenter run). The ArcFace
     paper uses `s = 64` and `m = 0.5` for face recognition.
+- `configs/isic2019/arcface_cb_{paper,lesion8020}.yaml`: the same ArcFace runs with
+  `sampler: none` (shuffled train loader) and `loss.name: cb`. Thus they compare
+  re-weighting the loss with re-sampling the data. Notes on the loss:
+  - Class weight `(1 - beta) / (1 - beta^n)`, with `n` = train images of the class
+    (train split only, counted at the start of each run), normalized to sum to the
+    number of classes. `beta = 0.9999` gives weights close to inverse class frequency.
+  - Loss = sum of the weighted per-image CE divided by the batch size, as in the
+    official code. This is not `F.cross_entropy(weight=...)`, which divides by the sum
+    of the weights in the batch.
+  - The name is from Cui et al. It is not "Balanced Softmax" (Ren et al., NeurIPS 2020),
+    which adds the log class prior to the logits.
 
 ## References
 
@@ -169,3 +183,7 @@ Configs:
    Code: https://github.com/XuZikang/FairAdaBN
 5. Deng, Guo, Xue, Zafeiriou. ArcFace: Additive Angular Margin Loss for Deep Face
    Recognition. CVPR 2019.
+6. Cui, Jia, Lin, Song, Belongie. Class-Balanced Loss Based on Effective Number of
+   Samples. CVPR 2019. Code: https://github.com/richardaecn/class-balanced-loss
+7. Ren, Yu, Sheng, Ma, Zhao, Yi, Li. Balanced Meta-Softmax for Long-Tailed Visual
+   Recognition. NeurIPS 2020.

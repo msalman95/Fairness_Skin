@@ -102,7 +102,8 @@ def run_meta(cfg, **extra):
     d = cfg["data"]
     return dict(dataset=d["dataset"], demo="+".join(cfg["select"]), method=cfg["method"],
                 config=cfg["name"], arch=cfg["model"]["arch"], num_classes=d["num_classes"],
-                split=d["split"], sampler=cfg["sampler"], seed=cfg["seed"], **extra)
+                split=d["split"], sampler=cfg["sampler"], loss=cfg["loss"]["name"],
+                seed=cfg["seed"], **extra)
 
 
 def fmt(m, cfg):
