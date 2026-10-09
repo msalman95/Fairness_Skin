@@ -1,5 +1,5 @@
-"""FairAdaBN (Xu et al., MICCAI 2023): group routing and loss, shared by
-train_fairadabn.py and test_fairadabn.py.
+"""FairAdaBN (Xu et al., MICCAI 2023): group routing and loss, used by the
+FairAdaBN method hooks in scripts/methods.py.
 
 Paper: https://arxiv.org/abs/2303.08325. Released code: github.com/XuZikang/FairAdaBN.
 The model (scripts/models.py) takes one group index per forward call, so a mixed
@@ -33,13 +33,6 @@ def group_forward(net, images, groups, n_groups):
             logits = out.new_empty(images.size(0), out.size(1))
         logits[m] = out
     return logits
-
-
-def make_predict(cfg, device):
-    """predict(net, batch) for engine.evaluate: routes each row by its group."""
-    col, n = group_col(cfg), num_groups(cfg)
-    return lambda net, batch: group_forward(net, batch["image"].to(device),
-                                            batch[col].to(device), n)
 
 
 def spd_loss(logits, groups, num_classes, mode="hard"):
