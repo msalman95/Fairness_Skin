@@ -23,7 +23,7 @@ SCHEMA = {
     "model": {"arch": None, "pretrained": None},
     "train": {"epochs": None, "batch_size": None, "shuffle": None,
               "optimizer": {"name": None, "lr": None, "weight_decay": None},
-              "scheduler": {"name": None, "step_size": None, "gamma": None}},
+              "scheduler": {"name": None}},
     "metrics": {"save_per_class_tpr": None, "skip_empty_classes": None},
     "output_root": None,
 }
@@ -31,11 +31,15 @@ SCHEMA = {
 METHOD_SCHEMA = {
     "FairAdaBN": {"fairadabn": {"attr": None, "spd": None, "lambda_spd": None, "copy_bn": None}},
     "ArcFace": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None}},
+    "GIM": {"gim": {"attr": None, "ratio": None, "stage1": None, "stage1_ckpt": None}},
 }
 SAMPLERS = ("none", "class", "group")
 SPD_MODES = ("hard", "soft", "off")
 # Loss name -> its extra keys in the loss section (only the loss that uses a key has it).
 LOSS_SCHEMA = {"ce": {}, "cb": {"beta": None}}
+# Scheduler name -> its extra keys in train.scheduler (none: constant lr).
+SCHEDULER_SCHEMA = {"step": {"step_size": None, "gamma": None}, "none": {}}
+GIM_CHANNELS = 512                                # resnet18 layer4
 
 
 def _check_keys(cfg, schema, where="config"):
@@ -67,6 +71,11 @@ def validate(cfg):
     if loss_name is not None and loss_name not in LOSS_SCHEMA:
         raise ValueError(f"loss.name must be one of {list(LOSS_SCHEMA)}, got {loss_name!r}")
     schema["loss"] = {"name": None, **LOSS_SCHEMA.get(loss_name, {})}
+    sch = (cfg.get("train") or {}).get("scheduler")
+    sch_name = sch.get("name") if isinstance(sch, dict) else None
+    if sch_name is not None and sch_name not in SCHEDULER_SCHEMA:
+        raise ValueError(f"train.scheduler.name must be one of {list(SCHEDULER_SCHEMA)}, got {sch_name!r}")
+    schema["train"] = {**SCHEMA["train"], "scheduler": {"name": None, **SCHEDULER_SCHEMA.get(sch_name, {})}}
     _check_keys(cfg, schema)
     d = cfg["data"]
     demos = demos_for_dataset(d["dataset"])       # also stops on an unknown dataset
@@ -102,6 +111,18 @@ def validate(cfg):
             raise ValueError(f"sampler: group balances '{cfg['sampler_attr']}', but FairAdaBN "
                              f"routes by '{f['attr']}'; set sampler_attr: {f['attr']}")
         f["lambda_spd"] = float(f["lambda_spd"])
+    if cfg["method"] == "GIM":
+        g = cfg["gim"]
+        if g["attr"] not in demos:
+            raise ValueError(f"gim.attr '{g['attr']}' not in {list(demos)}")
+        g["ratio"] = float(g["ratio"])
+        if not 1 <= int(g["ratio"] * GIM_CHANNELS) < GIM_CHANNELS:
+            raise ValueError(f"gim.ratio {g['ratio']} masks {int(g['ratio'] * GIM_CHANNELS)} of "
+                             f"{GIM_CHANNELS} channels (must be at least 1 and less than all)")
+        if not (g["stage1_ckpt"] == "last" or str(g["stage1_ckpt"]).startswith("best_")):
+            raise ValueError(f"gim.stage1_ckpt must be last or a best_* checkpoint, got {g['stage1_ckpt']!r}")
+        if cfg["model"]["pretrained"] is not False:
+            raise ValueError("GIM starts from the gim.stage1 checkpoint: set model.pretrained: false")
     if cfg["method"] == "ArcFace":
         a = cfg["arcface"]
         a["s"], a["m"], a["dropout"] = float(a["s"]), float(a["m"]), float(a["dropout"])
@@ -110,7 +131,8 @@ def validate(cfg):
     # PyYAML reads "1e-4" (no dot) as a string; make the numbers numbers.
     opt, sch = cfg["train"]["optimizer"], cfg["train"]["scheduler"]
     opt["lr"], opt["weight_decay"] = float(opt["lr"]), float(opt["weight_decay"])
-    sch["gamma"] = float(sch["gamma"])
+    if sch["name"] == "step":
+        sch["gamma"] = float(sch["gamma"])
     return cfg
 
 

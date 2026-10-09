@@ -7,8 +7,8 @@ Default checkpoints: every best_* checkpoint train.py saves (best_acc, best_bacc
 best_<axis> for each axis in `select`), plus last.
 Default splits: every eval split except val ("paper": test + hold_out_test_set;
 "lesion8020": hold_out_test_set, which is its test set).
-Methods that need the sensitive attribute at test time (FairAdaBN) take it from each
-batch (scripts/methods.py predict).
+Methods that need the sensitive attribute at test time (FairAdaBN, GIM) take it from each
+batch (scripts/methods.py predict). GIM masks are in its checkpoints.
 Writes one JSONL row per (checkpoint, split) to test_seed<seed>.txt in the run folder.
 """
 import os

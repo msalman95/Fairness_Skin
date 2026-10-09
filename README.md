@@ -57,13 +57,14 @@ Done:
       sampler, for both splits (PR #14, #15).
 - [x] ArcFace with the class-balanced CE loss (Cui et al., CVPR 2019) and no sampler,
       for both splits, with plain-baseline CB configs as its control.
+- [x] GIM (the paper's method) with ResNet18 and the paper's channel score: group
+      channel masks by sex or by age, fine-tuned from a baseline run.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
 - [ ] Compare the stopping criteria on the same runs.
 - [ ] Add Fitzpatrick17k-C to `scripts/datasets.py`.
-- [ ] Add fairness methods, starting with the paper's method
-      (Group-Conditioned Representation Modulation).
+- [ ] Add more fairness methods (for example FairPrune).
 
 ## Steps
 
@@ -111,7 +112,9 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 - The same two scripts run every method (`method:` in the config). The parts that change
   between methods (the train forward pass, the loss, the eval forward pass) are hooks of
   a class in `scripts/methods.py`. Every batch has the sensitive attributes of each image,
-  so a method that needs them at train or test time (FairAdaBN) takes them from the batch.
+  so a method that needs them at train or test time (FairAdaBN, GIM) takes them from the
+  batch. A method that starts from a trained model (GIM) loads it in the `prepare` hook,
+  which `train.py` calls once before the first epoch.
   To add a method: write a subclass of `Method`, add it to `METHODS`, give its config
   section in `scripts/config.py` (`METHOD_SCHEMA`) and its model in `engine.build_model`.
 - Outputs go to `outputs/<dataset>/<split>/<name>/`: `log_seed*.txt` (one JSONL row per
@@ -130,10 +133,11 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `sampler` | `none`, `class` (inverse class frequency) or `group` (inverse frequency of `sampler_attr`) |
 | `loss.*` | `name`: `ce` (cross-entropy) or `cb` (class-balanced CE, Cui et al. 2019; not for FairAdaBN); `beta`: beta of the class weights, only in configs with `name: cb` |
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
-| `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step`) |
+| `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step` with `step_size` and `gamma`, or `none`: constant lr) |
 | `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
 | `arcface.*` | only for `method: ArcFace`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
+| `gim.*` | only for `method: GIM` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the axis whose groups get their own mask), `ratio` (masked channels per group = `int(ratio * 512)`), `stage1` (run name of the stage 1 model, same split), `stage1_ckpt` (`last` or a `best_*` checkpoint of that run; the seed is the seed of this run) |
 
 Configs:
 - `configs/isic2019/baseline_paper.yaml`: paper training settings on the paper split
@@ -180,6 +184,23 @@ Configs:
 - `configs/isic2019/baseline_cb_{paper,lesion8020}.yaml`: the plain baselines with
   `loss.name: cb` (no sampler). They are the control for `arcface_cb_*`: they show how
   much of a change comes from the loss and how much from ArcFace.
+- `configs/isic2019/gim_{sex,age}_{paper,lesion8020}.yaml`: GIM (ref. 8) with masks by
+  sex or by age. Train the baseline of the same split and seed first (stage 1). Notes on GIM:
+  - Stage 1: `gim.stage1_ckpt` of `outputs/<dataset>/<split>/<gim.stage1>/`, with the seed
+    of this run (`--seed 43` uses `<stage1_ckpt>_seed43.pth`). Its split, arch, number
+    of classes, image size and crop size must be the same as in this config.
+  - Score: the layer4 maps of every train image (eval transform) from the frozen stage 1
+    model. For each group and channel, the paper score (Eq. 1 and 2): each spatial vector
+    is L2-normalized, a group prototype is the normalized mean of its vectors, and the
+    score is the mean over the group of the log softmax of the cosines to the own and to
+    the other prototype. The `int(0.02 * 512) = 10` lowest-score channels of each group
+    are masked. The scores and masks are saved to `gim_scores_seed*.pt` in the run folder.
+  - Fine-tune: the whole network, with the layer4 output multiplied by the mask of the
+    group of each image (train and test). Adam lr 1e-5, no weight decay, no scheduler,
+    10 epochs; other settings as the baseline. The masks are in every checkpoint.
+  - We use the paper's score, not the one in the reference code, which is a different
+    function and masks the highest scores. In the reference ResNet scripts,
+    `top_k = 0`, so they mask no channel.
 
 ## References
 
@@ -198,3 +219,5 @@ Configs:
    Samples. CVPR 2019. Code: https://github.com/richardaecn/class-balanced-loss
 7. Ren, Yu, Sheng, Ma, Zhao, Yi, Li. Balanced Meta-Softmax for Long-Tailed Visual
    Recognition. NeurIPS 2020.
+8. Group-Conditioned Representation Modulation for Fair Skin Disease Diagnosis.
+   Code: https://github.com/Gracellgg/Group-Interference-Marking

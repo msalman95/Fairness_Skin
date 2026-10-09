@@ -1,0 +1,65 @@
+# GIM (paper: "Group-Conditioned Representation Modulation for Fair Skin Disease Diagnosis"),
+# masks by sex, on the ISIC 2019 "lesion8020" split (80/20 by lesion ID).
+# This split has no test set: hold_out_test_set is the test set.
+# Stage 1 is a trained baseline run (gim.stage1) with the same seed. Its layer4 channels
+# are scored for each sex group on the train split (paper Eq. 1 and 2), the sex
+# group's 2% lowest-score channels are masked, and the whole network is fine-tuned
+# with the mask of each image's group: Adam lr 1e-5, no weight decay, no scheduler,
+# 10 epochs. Other settings are the baseline's (batch 256, shuffle, no sampler).
+# Run:  python train.py --config configs/isic2019/baseline_lesion8020.yaml --seed 42   (stage 1)
+#       python train.py --config configs/isic2019/gim_sex_lesion8020.yaml --seed 42
+#       python test.py  --config configs/isic2019/gim_sex_lesion8020.yaml --seed 42
+
+name: gim_sex_lesion8020       # output folder: outputs/<dataset>/<split>/<name>/
+method: GIM
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: isic2019            # only isic2019 for now
+  root: /local/scratch/datasets/Medical/ISIC2019   # split CSVs, image folders, hold-out CSV
+  split: lesion8020            # paper (val + test + hold_out_test_set) | lesion8020 (val + hold_out_test_set)
+  num_classes: 8
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  sex: Male
+  age: Young
+
+# GIM: one layer4 channel mask per group of `attr`; the test set needs the same attribute.
+gim:
+  attr: sex                    # sex | age: the axis whose groups get their own mask
+  ratio: 0.02                  # masked channels per group: int(0.02 * 512) = 10 (paper)
+  stage1: baseline_lesion8020  # run name of the stage 1 model (same split and seed)
+  stage1_ckpt: last            # last | best_acc | best_bacc | best_f1 | best_sex | best_age
+
+sampler: none                  # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: sex              # axis for sampler: group (also the dataset's "sensitive" key)
+
+loss:
+  name: ce                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
+
+model:
+  arch: resnet18               # resnet18 only for GIM
+  pretrained: false            # weights come from gim.stage1
+
+train:
+  epochs: 10
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-5
+    weight_decay: 0.0
+  scheduler:
+    name: none                 # none (constant lr) | step (StepLR, with step_size and gamma)
+
+metrics:
+  save_per_class_tpr: false    # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
+
+output_root: outputs

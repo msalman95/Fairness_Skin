@@ -8,7 +8,7 @@ from scripts import config as C
 from scripts.datasets import ISIC2019_CONDITIONS, build_isic2019_loaders, isic2019_paths
 from scripts.metrics import (DEMO_PRESETS, compute_multi_demo_metrics, demos_for_dataset,
                              per_class_tpr)
-from scripts.models import build_arcface, build_backbone, build_fairadabn
+from scripts.models import build_arcface, build_backbone, build_fairadabn, build_gim
 
 
 # Overall val metrics used as stopping criteria: checkpoint best_<name> keeps the epoch
@@ -42,7 +42,8 @@ def eval_splits(cfg):
     return tuple(s for s in splits if s != "train") + ("hold_out_test_set",)
 
 
-def build_loaders(cfg):
+def build_loaders(cfg, train_eval=False):
+    """train_eval=True: also "train_eval", the train split with the eval transform."""
     d = cfg["data"]
     if d["dataset"] != "isic2019":
         raise ValueError(f"dataset '{d['dataset']}' is not supported yet (only isic2019)")
@@ -51,7 +52,8 @@ def build_loaders(cfg):
         d["split"], sensitive_attr=sampler_col, batch_size=cfg["train"]["batch_size"],
         num_workers=d["num_workers"], train_shuffle=cfg["train"]["shuffle"],
         sampler=cfg["sampler"], sampler_attr=sampler_col, seed=cfg["seed"],
-        image_size=d["image_size"], crop_size=d["crop_size"], **isic2019_paths(d["root"]))
+        image_size=d["image_size"], crop_size=d["crop_size"], train_eval=train_eval,
+        **isic2019_paths(d["root"]))
 
 
 def build_model(cfg, pretrained=None):
@@ -62,6 +64,9 @@ def build_model(cfg, pretrained=None):
         return build_fairadabn(m["arch"], cfg["data"]["num_classes"],
                                num_groups=len(DEMO_PRESETS[f["attr"]]),
                                pretrained=pretrained, copy_bn=f["copy_bn"])
+    if cfg["method"] == "GIM":                   # weights come from the stage 1 checkpoint
+        return build_gim(m["arch"], cfg["data"]["num_classes"],
+                         num_groups=len(DEMO_PRESETS[cfg["gim"]["attr"]]))
     if cfg["method"] == "ArcFace":
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
