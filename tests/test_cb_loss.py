@@ -103,3 +103,13 @@ def test_build_criterion_counts_train_classes_in_class_order():
     assert torch.allclose(crit.class_weights, ref)
     base = C.load_config("configs/isic2019/arcface_paper.yaml")
     assert type(T.build_criterion(base, df)) is nn.CrossEntropyLoss
+
+
+@pytest.mark.parametrize("split", ["paper", "lesion8020"])
+def test_baseline_cb_configs_differ_only_in_name_and_loss(split):
+    cb, base = raw(f"baseline_cb_{split}"), raw(f"baseline_{split}")
+    assert cb["name"] == f"baseline_cb_{split}" and cb["sampler"] == "none"
+    assert cb["loss"] == {"name": "cb", "cb_beta": 0.9999}
+    for c in (cb, base):
+        c.pop("name"); c["loss"].pop("name")
+    assert cb == base

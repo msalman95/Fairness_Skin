@@ -53,7 +53,7 @@ Done:
 - [x] ArcFace (Deng et al., CVPR 2019) baseline with `train.py` / `test.py` and a class
       sampler, for both splits (PR #14, #15).
 - [x] ArcFace with the class-balanced CE loss (Cui et al., CVPR 2019) and no sampler,
-      for both splits.
+      for both splits, with plain-baseline CB configs as its control.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -169,6 +169,9 @@ Configs:
     of the weights in the batch.
   - The name is from Cui et al. It is not "Balanced Softmax" (Ren et al., NeurIPS 2020),
     which adds the log class prior to the logits.
+- `configs/isic2019/baseline_cb_{paper,lesion8020}.yaml`: the plain baselines with
+  `loss.name: cb` (no sampler). They are the control for `arcface_cb_*`: they show how
+  much of a change comes from the loss and how much from ArcFace.
 
 ## References
 
