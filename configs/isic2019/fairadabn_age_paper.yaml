@@ -2,8 +2,8 @@
 # Same training settings as the baseline configs (ResNet18, Adam 1e-4, wd 1e-4,
 # StepLR(160, 0.1), 200 epochs, batch 256), with a group sampler on the routing
 # axis, as in the released FairAdaBN code.
-# Run:  python train_fairadabn.py --config configs/isic2019/fairadabn_age_paper.yaml --seed 42
-#       python test_fairadabn.py  --config configs/isic2019/fairadabn_age_paper.yaml --seed 42
+# Run:  python train.py --config configs/isic2019/fairadabn_age_paper.yaml --seed 42
+#       python test.py  --config configs/isic2019/fairadabn_age_paper.yaml --seed 42
 
 name: fairadabn_age_paper      # output folder: outputs/<dataset>/<split>/<name>/
 method: FairAdaBN

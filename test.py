@@ -1,4 +1,4 @@
-"""Evaluate the saved checkpoints of a run (made by train.py) on its test sets.
+"""Evaluate the saved checkpoints of a run (made by train.py) on its test sets, for any method.
 
     python test.py --config configs/isic2019/baseline_paper.yaml --seed 42
                    [--ckpt best_bacc best_sex last | path/to/model.pth] [--splits test hold_out_test_set]
@@ -7,6 +7,8 @@ Default checkpoints: every best_* checkpoint train.py saves (best_acc, best_bacc
 best_<axis> for each axis in `select`), plus last.
 Default splits: every eval split except val ("paper": test + hold_out_test_set;
 "lesion8020": hold_out_test_set, which is its test set).
+Methods that need the sensitive attribute at test time (FairAdaBN) take it from each
+batch (scripts/methods.py predict).
 Writes one JSONL row per (checkpoint, split) to test_seed<seed>.txt in the run folder.
 """
 import os
@@ -15,12 +17,12 @@ import torch
 
 from scripts import config as C
 from scripts import engine as E
+from scripts.methods import get_method
 from scripts.metrics import save_metrics, save_per_class_tpr
 
 
-def run(cfg, args, make_predict=None):
-    """Evaluate the checkpoints in args.ckpt on args.splits.
-    make_predict(cfg, device) -> predict hook for engine.evaluate (None: net(images))."""
+def run(cfg, args):
+    """Evaluate the checkpoints in args.ckpt on args.splits."""
     seed, out = cfg["seed"], C.out_dir(cfg)
     device = E.get_device(cfg)
 
@@ -39,7 +41,7 @@ def run(cfg, args, make_predict=None):
     E.seed_everything(seed)
     loaders = E.build_loaders(cfg)
     net = E.build_model(cfg, pretrained=False).to(device)   # weights come from the checkpoint
-    predict = make_predict(cfg, device) if make_predict else None
+    predict = get_method(cfg, device).predict
     log_path = os.path.join(out, f"test_seed{seed}.txt")
     tpr_path = os.path.join(out, f"test_per_class_tpr_seed{seed}.txt")
 
@@ -57,19 +59,12 @@ def run(cfg, args, make_predict=None):
     print(f"results in '{log_path}'")
 
 
-def parser(description):
-    p = C.parser(description)
+def main():
+    p = C.parser("Evaluate the saved checkpoints of a run on its test sets.")
     p.add_argument("--ckpt", nargs="*", help="checkpoint names (best_bacc, best_sex, last, ...) or .pth paths")
     p.add_argument("--splits", nargs="*", help="splits to evaluate (default: all except val)")
-    return p
-
-
-def main():
-    args = parser("Evaluate the saved checkpoints of a run on its test sets.").parse_args()
-    cfg = C.from_args(args)
-    if cfg["method"] == "FairAdaBN":
-        raise SystemExit("this is a FairAdaBN config: run test_fairadabn.py")
-    run(cfg, args)
+    args = p.parse_args()
+    run(C.from_args(args), args)
 
 
 if __name__ == "__main__":

@@ -49,9 +49,10 @@ Done:
 - [x] YAML configs, with `train.py` and `test.py` in place of `ISIC_2019/baseline.py`,
       and a sampler option (none, class or group) (PR #7).
 - [x] Class-sampler baseline configs for both splits.
-- [x] FairAdaBN (Xu et al., MICCAI 2023) with ResNet18: `train_fairadabn.py`,
-      `test_fairadabn.py`, configs routed by sex or by age, and group-sampler baseline
-      configs as its control (PR #11, #12, #13).
+- [x] FairAdaBN (Xu et al., MICCAI 2023) with ResNet18: configs routed by sex or by
+      age, and group-sampler baseline configs as its control (PR #11, #12, #13).
+- [x] One `train.py` and one `test.py` for all methods: the parts that change between
+      methods are hooks in `scripts/methods.py`.
 - [x] ArcFace (Deng et al., CVPR 2019) baseline with `train.py` / `test.py` and a class
       sampler, for both splits (PR #14, #15).
 - [x] ArcFace with the class-balanced CE loss (Cui et al., CVPR 2019) and no sampler,
@@ -107,8 +108,12 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 
 - `--seed` and `--device` override the config. `--set key=value ...` overrides any key,
   for example `--set train.epochs=1 model.arch=vgg11_bn sampler=class`.
-- FairAdaBN configs (`method: FairAdaBN`) run with `train_fairadabn.py` and
-  `test_fairadabn.py`, with the same arguments. `train.py` and `test.py` stop on them.
+- The same two scripts run every method (`method:` in the config). The parts that change
+  between methods (the train forward pass, the loss, the eval forward pass) are hooks of
+  a class in `scripts/methods.py`. Every batch has the sensitive attributes of each image,
+  so a method that needs them at train or test time (FairAdaBN) takes them from the batch.
+  To add a method: write a subclass of `Method`, add it to `METHODS`, give its config
+  section in `scripts/config.py` (`METHOD_SCHEMA`) and its model in `engine.build_model`.
 - Outputs go to `outputs/<dataset>/<split>/<name>/`: `log_seed*.txt` (one JSONL row per
   epoch for every eval split), one checkpoint per val stopping criterion
   (`best_acc`, `best_bacc`, `best_f1`, `best_<axis>` and `last`, as `<name>_seed*.pth`),

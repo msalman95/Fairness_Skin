@@ -1,25 +1,28 @@
-"""Train a baseline from a YAML config.
+"""Train a model from a YAML config (any method: Vanilla, ArcFace, FairAdaBN).
 
     python train.py --config configs/isic2019/baseline_paper.yaml --seed 42 [--device cuda:0]
                     [--set train.epochs=1 model.arch=vgg11_bn ...]
+
+The parts of a training step and of a prediction that change between methods (the
+forward pass, the loss, the eval forward pass) are in scripts/methods.py.
 
 Each epoch logs the metrics of every eval split (val, test for the "paper" split,
 hold_out_test_set) for the axes in `select`. One checkpoint is kept for each val
 stopping criterion (scripts/engine.py select_keys): best_acc, best_bacc and best_f1
 (best val Accuracy, Balanced_accuracy, macro F1_score), and best_<axis> for each axis
 in `select` (best val BAcc of the given group). The first epoch wins ties. The last
-epoch is saved as last. Files are <name>_seed<seed>.pth.
+epoch is saved as last. Files are <name>_seed<seed>.pth. The log has train/loss, and
+the extra loss terms of the method (FairAdaBN: train/ce and train/spd).
 Outputs go to <output_root>/<dataset>/<split>/<name>/, with the resolved config.
 """
 import os
 
 import numpy as np, torch, yaml
-import torch.nn as nn
 from tqdm import tqdm
 
 from scripts import config as C
 from scripts import engine as E
-from scripts.loss import ClassBalancedCELoss
+from scripts.methods import get_method
 from scripts.metrics import save_metrics, save_per_class_tpr
 
 
@@ -30,18 +33,6 @@ def build_optimizer(cfg, net):
     raise ValueError(f"unknown optimizer '{o['name']}' (expected adam)")
 
 
-def build_criterion(cfg, train_df):
-    """ce -> plain cross-entropy; cb -> class-balanced CE with the class counts of the train split."""
-    loss = cfg["loss"]
-    if loss["name"] == "ce":
-        return nn.CrossEntropyLoss()
-    counts = train_df.class_id.value_counts().reindex(range(cfg["data"]["num_classes"]), fill_value=0)
-    criterion = ClassBalancedCELoss(counts.tolist(), beta=loss["beta"])
-    print(f"class-balanced CE (beta {loss['beta']}): train images per class {counts.tolist()}, "
-          f"weights {[round(w, 4) for w in criterion.class_weights.tolist()]}")
-    return criterion
-
-
 def build_scheduler(cfg, optimizer):
     s = cfg["train"]["scheduler"]
     if s["name"] == "step":
@@ -49,20 +40,21 @@ def build_scheduler(cfg, optimizer):
     raise ValueError(f"unknown scheduler '{s['name']}' (expected step)")
 
 
-def train_one_epoch(net, loader, optimizer, criterion, epoch, device, with_labels=False):
-    """with_labels: the model takes the labels in the train forward (ArcFace margin)."""
+def train_one_epoch(net, loader, optimizer, method, epoch, device):
+    """Mean over the images of the loss and of each extra loss term of the method."""
     net.train()
-    total, n = 0.0, 0
+    tot, n = {}, 0
     pbar = tqdm(loader, desc=f"epoch {epoch:3d}", leave=False)
     for batch in pbar:
-        img = batch["image"].to(device); y = batch["class_id"].to(device)
         optimizer.zero_grad()
-        loss = criterion(net(img, y) if with_labels else net(img), y)
+        loss, extra = method.loss(method.train_logits(net, batch), batch)
         loss.backward()
         optimizer.step()
-        total += loss.item() * y.size(0); n += y.size(0)
-        pbar.set_postfix(loss=f"{total / n:.4f}")
-    return total / n
+        bs = batch["class_id"].size(0); n += bs
+        for k, v in {"loss": loss, **extra}.items():
+            tot[k] = tot.get(k, 0.0) + v.item() * bs
+        pbar.set_postfix({k: f"{v / n:.4f}" for k, v in tot.items()})
+    return {k: v / n for k, v in tot.items()}
 
 
 def save_ckpt(net, path, cfg, epoch, **extra):
@@ -89,9 +81,7 @@ def summary(best, cfg):
 
 
 def main():
-    cfg = C.from_args(C.parser("Train a baseline from a YAML config.").parse_args())
-    if cfg["method"] == "FairAdaBN":
-        raise SystemExit("this is a FairAdaBN config: run train_fairadabn.py")
+    cfg = C.from_args(C.parser("Train a model from a YAML config.").parse_args())
     seed, num_classes = cfg["seed"], cfg["data"]["num_classes"]
     device = E.get_device(cfg)
     out = C.out_dir(cfg)
@@ -105,27 +95,23 @@ def main():
     E.seed_everything(seed)
     loaders = E.build_loaders(cfg)
     assert loaders["train_df"].class_id.nunique() == num_classes, "split is missing classes"
-    print(f"{cfg['name']} seed {seed}: train={len(loaders['train'].dataset)} "
-          + " ".join(f"{s}={len(loaders[s].dataset)}" for s in splits))
 
-    with_labels = cfg["method"] == "ArcFace"
-    if with_labels and len(loaders["train"].sampler) % cfg["train"]["batch_size"] == 1:
-        raise SystemExit("the last train batch has 1 image: the BatchNorm1d of the ArcFace head "
-                         "cannot train on it. Change train.batch_size.")
     net = E.build_model(cfg).to(device)
-    criterion = build_criterion(cfg, loaders["train_df"]).to(device)
+    method = get_method(cfg, device, loaders["train_df"])
+    print(f"{cfg['name']} seed {seed}: train={len(loaders['train'].dataset)} "
+          + " ".join(f"{s}={len(loaders[s].dataset)}" for s in splits) + method.describe())
+    method.check(loaders)
     optimizer = build_optimizer(cfg, net)
     scheduler = build_scheduler(cfg, optimizer)
 
     best = {n: (-1.0, -1) for n in E.select_keys(cfg)}   # ckpt name -> (best val value, epoch)
     for epoch in range(cfg["train"]["epochs"]):
         lr = optimizer.param_groups[0]["lr"]
-        train_loss = train_one_epoch(net, loaders["train"], optimizer, criterion, epoch, device,
-                                     with_labels)
+        tr = train_one_epoch(net, loaders["train"], optimizer, method, epoch, device)
         scheduler.step()
-        res = {s: E.evaluate(net, loaders[s], cfg, device) for s in splits}
+        res = {s: E.evaluate(net, loaders[s], cfg, device, predict=method.predict) for s in splits}
 
-        combined = {"train/loss": train_loss}
+        combined = {f"train/{k}": v for k, v in tr.items()}
         for s, (m, _) in res.items():
             combined.update({f"{s}/{k}": v for k, v in m.items()})
         meta = E.run_meta(cfg, epoch=epoch, lr=lr)   # lr in meta: save_metrics rounds values to 4 dp
@@ -135,9 +121,10 @@ def main():
 
         save_ckpt(net, os.path.join(out, f"last_seed{seed}.pth"), cfg, epoch)
         tag = save_best(net, res["val"][0], best, out, cfg, epoch)
-        print(f"epoch {epoch:3d} | loss {train_loss:.4f} | {'val':<17} {E.fmt(res['val'][0], cfg)}{tag}")
+        head = f"epoch {epoch:3d} | " + " ".join(f"{k} {v:.4f}" for k, v in tr.items()) + " "
+        print(f"{head}| {'val':<17} {E.fmt(res['val'][0], cfg)}{tag}")
         for s in splits[1:]:
-            print(f"{'':27}| {s:<17} {E.fmt(res[s][0], cfg)}")
+            print(f"{'':{len(head)}}| {s:<17} {E.fmt(res[s][0], cfg)}")
 
     print(f"done (seed {seed}). best val {summary(best, cfg)}; weights + log in '{out}'")
 

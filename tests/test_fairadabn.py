@@ -1,4 +1,4 @@
-"""Tests for the FairAdaBN config section, scripts/fairadabn.py and the engine hooks.
+"""Tests for the FairAdaBN config section, scripts/fairadabn.py and the method hooks.
 Run: python -m pytest tests/test_fairadabn.py
 """
 import copy
@@ -13,6 +13,7 @@ import yaml
 from scripts import config as C
 from scripts import engine as E
 from scripts import fairadabn as FA
+from scripts.methods import get_method
 from scripts.models import ResNet18FairAdaBN
 
 BASELINE = "configs/isic2019/baseline_paper.yaml"
@@ -153,7 +154,7 @@ def test_evaluate_routes_by_group():
     cfg = C.validate(fairadabn_cfg())
     net = small_fairadabn()
     loader = fake_loader()
-    m, _ = E.evaluate(net, loader, cfg, torch.device("cpu"), predict=FA.make_predict(cfg, "cpu"))
+    m, _ = E.evaluate(net, loader, cfg, torch.device("cpu"), predict=get_method(cfg, "cpu").predict)
     # same predictions by hand, one row at a time
     with torch.no_grad():
         pred = np.array([int(net(b["image"][i:i + 1], int(b["sex_binary"][i])).argmax())
@@ -167,3 +168,21 @@ def test_build_model_dispatch():
     cfg = C.validate(fairadabn_cfg())
     assert isinstance(E.build_model(cfg, pretrained=False), ResNet18FairAdaBN)
     assert not isinstance(E.build_model(C.load_config(BASELINE), pretrained=False), ResNet18FairAdaBN)
+
+
+# ---------------- method hooks (train.py / test.py) ----------------
+def test_train_one_epoch_logs_ce_and_spd():
+    import train as T
+    cfg = C.validate(fairadabn_cfg())
+    net = small_fairadabn()
+    opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+    tr = T.train_one_epoch(net, fake_loader(), opt, get_method(cfg, "cpu"), 0, "cpu")
+    assert list(tr) == ["loss", "ce", "spd"]
+    assert np.isclose(tr["loss"], tr["ce"] + tr["spd"])   # lambda_spd 1.0
+
+
+def test_get_method_unknown():
+    cfg = C.load_config(BASELINE)
+    cfg["method"] = "Nope"
+    with pytest.raises(ValueError, match="unknown method"):
+        get_method(cfg, "cpu")

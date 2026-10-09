@@ -1,8 +1,9 @@
-"""Tests for the ArcFace config, build_model and the train.py label hook.
+"""Tests for the ArcFace config, build_model and the ArcFace method hooks.
 Run: python -m pytest tests/test_arcface.py
 """
 import copy
 
+import pandas as pd
 import pytest
 import torch
 import yaml
@@ -10,6 +11,7 @@ import yaml
 import train as T
 from scripts import config as C
 from scripts import engine as E
+from scripts.methods import get_method
 from scripts.models import ArcFaceModel
 
 NUM_CLASSES = 8
@@ -79,9 +81,9 @@ def test_train_one_epoch_passes_labels():
     net.forward = lambda x, labels=None: (seen.append(labels is not None), orig(x, labels))[1]
     kernel0 = net.arcface.kernel.detach().clone()
     opt = torch.optim.Adam(net.parameters(), lr=1e-3)
-    loss = T.train_one_epoch(net, fake_loader(), opt, torch.nn.CrossEntropyLoss(), 0, "cpu",
-                             with_labels=True)
-    assert seen == [True, True] and torch.isfinite(torch.tensor(loss))
+    method = get_method(cfg, "cpu", pd.DataFrame({"class_id": range(NUM_CLASSES)}))
+    tr = T.train_one_epoch(net, fake_loader(), opt, method, 0, "cpu")
+    assert seen == [True, True] and list(tr) == ["loss"] and torch.isfinite(torch.tensor(tr["loss"]))
     assert not torch.equal(kernel0, net.arcface.kernel)
 
 
@@ -90,7 +92,7 @@ def test_evaluate_uses_no_margin():
     torch.manual_seed(0)
     net = E.build_model(cfg, pretrained=False).eval()
     loader = fake_loader()
-    m, _ = E.evaluate(net, loader, cfg, torch.device("cpu"))
+    m, _ = E.evaluate(net, loader, cfg, torch.device("cpu"), predict=get_method(cfg, "cpu").predict)
     with torch.no_grad():
         pred = torch.cat([(net.arcface.s * net.arcface.cosine(net.embed(b["image"]))).argmax(1)
                           for b in loader])

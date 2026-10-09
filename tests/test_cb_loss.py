@@ -1,4 +1,4 @@
-"""Tests for ClassBalancedCELoss, the loss config section and train.build_criterion.
+"""Tests for ClassBalancedCELoss, the loss config section and scripts/methods.py build_criterion.
 Run: python -m pytest tests/test_cb_loss.py
 """
 import glob
@@ -11,8 +11,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 import yaml
 
-import train as T
 from scripts import config as C
+from scripts import methods as M
 from scripts.loss import ClassBalancedCELoss
 
 COUNTS = [2713, 7725, 1994, 520, 1574, 143, 152, 377]
@@ -100,12 +100,12 @@ def test_loss_config_errors(name, change, msg):
 def test_build_criterion_counts_train_classes_in_class_order():
     df = pd.DataFrame({"class_id": [7, 0, 0, 0, 3, 3, 1, 2, 4, 5, 6, 7, 7, 7]})
     cfg = C.load_config("configs/isic2019/arcface_cb_paper.yaml")
-    crit = T.build_criterion(cfg, df)
+    crit = M.build_criterion(cfg, df)
     assert isinstance(crit, ClassBalancedCELoss)
     ref = ClassBalancedCELoss([3, 1, 1, 2, 1, 1, 1, 4], 0.9999).class_weights
     assert torch.allclose(crit.class_weights, ref)
     base = C.load_config("configs/isic2019/arcface_paper.yaml")
-    assert type(T.build_criterion(base, df)) is nn.CrossEntropyLoss
+    assert type(M.build_criterion(base, df)) is nn.CrossEntropyLoss
 
 
 @pytest.mark.parametrize("split", ["paper", "lesion8020"])

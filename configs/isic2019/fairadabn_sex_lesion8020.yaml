@@ -3,8 +3,8 @@
 # StepLR(160, 0.1), 200 epochs, batch 256), with a group sampler on the routing
 # axis, as in the released FairAdaBN code.
 # This split has no test set: hold_out_test_set is the test set.
-# Run:  python train_fairadabn.py --config configs/isic2019/fairadabn_sex_lesion8020.yaml --seed 42
-#       python test_fairadabn.py  --config configs/isic2019/fairadabn_sex_lesion8020.yaml --seed 42
+# Run:  python train.py --config configs/isic2019/fairadabn_sex_lesion8020.yaml --seed 42
+#       python test.py  --config configs/isic2019/fairadabn_sex_lesion8020.yaml --seed 42
 
 name: fairadabn_sex_lesion8020 # output folder: outputs/<dataset>/<split>/<name>/
 method: FairAdaBN
