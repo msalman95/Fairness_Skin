@@ -1,4 +1,4 @@
-"""Tests for GIM: config section, scheduler none, MaskedResNet18, paper_score, the masks
+"""Tests for GIM: config section, scheduler none, MaskedResNet18, get_sensitive_channel, the masks
 and the GIM method hooks. Run: python -m pytest tests/test_gim.py
 """
 import copy
@@ -138,17 +138,17 @@ def reference_score(f_own, f_other):
     return s
 
 
-def test_paper_score_matches_reference():
+def test_get_sensitive_channel_matches_reference():
     torch.manual_seed(4)
     fa, fb = torch.rand(7, 5, 4), torch.rand(9, 5, 4)
-    assert torch.allclose(M.paper_score(fa, fb), reference_score(fa, fb), atol=1e-5)
+    assert torch.allclose(M.get_sensitive_channel(fa, fb), reference_score(fa, fb), atol=1e-5)
 
 
-def test_paper_score_low_for_a_channel_that_looks_like_the_other_group():
+def test_get_sensitive_channel_low_for_a_channel_that_looks_like_the_other_group():
     """Channel 0 separates the groups; in channel 1 the own group looks like the other one."""
     own = torch.tensor([[1.0, 0.0], [0.0, 1.0]]).expand(6, 2, 2).clone()
     other = torch.tensor([[0.0, 1.0], [0.0, 1.0]]).expand(6, 2, 2).clone()
-    s = M.paper_score(own, other)
+    s = M.get_sensitive_channel(own, other)
     assert s[0] > s[1]
 
 
@@ -207,7 +207,7 @@ def test_prepare_loads_stage1_and_sets_masks(tmp_path, attr, col):
     with torch.no_grad():
         feats = torch.cat([MaskedResNet18(stage1, 2).layer4(b["image"]).flatten(2) for b in loader])
     groups = torch.cat([b[col] for b in loader])
-    want = torch.stack([M.paper_score(feats[groups == g], feats[groups != g]) for g in (0, 1)])
+    want = torch.stack([M.get_sensitive_channel(feats[groups == g], feats[groups != g]) for g in (0, 1)])
     saved = torch.load(out / "gim_scores_seed42.pt")
     assert torch.allclose(saved["scores"], want, atol=1e-6)
     assert torch.equal(net.masks, M.gim_masks(want, 0.02))

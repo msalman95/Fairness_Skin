@@ -134,7 +134,7 @@ def layer4_features(net, loader, col, device):
     return torch.cat(feats), torch.cat(groups)
 
 
-def paper_score(f_own, f_other):
+def get_sensitive_channel(f_own, f_other):
     """Paper, Eq. 1 and 2. f_*: (N, C, H*W) maps of the own group and of the other images.
     Each spatial vector is L2-normalized; the prototype of a group is the normalized mean
     of its vectors. Per image and channel: log softmax of [cos(own prototype),
@@ -176,7 +176,7 @@ def check_stage1(cfg, s1):
 class GIM(Method):
     """GIM: start from a stage 1 checkpoint (gim.stage1, gim.stage1_ckpt, same seed);
     score each layer4 channel for each group of gim.attr on the train split (eval
-    transform), with paper_score; mask the gim.ratio lowest-score channels of each group;
+    transform), with get_sensitive_channel; mask the gim.ratio lowest-score channels of each group;
     then fine-tune the whole network with the mask of each image's group, in training and
     at test time. Loss: loss.name, as for Vanilla."""
 
@@ -199,7 +199,7 @@ class GIM(Method):
         check_stage1(self.cfg, ck["config"])
         net.net.load_state_dict(ck["model"])
         feats, groups = layer4_features(net, loaders["train_eval"], self.col, self.device)
-        scores = torch.stack([paper_score(feats[groups == g], feats[groups != g]) for g in self.groups])
+        scores = torch.stack([get_sensitive_channel(feats[groups == g], feats[groups != g]) for g in self.groups])
         masks = gim_masks(scores, self.cfg["gim"]["ratio"])
         net.masks.copy_(masks.to(net.masks.device))
         masked = {name: torch.where(masks[g] == 0)[0].tolist() for g, name in self.groups.items()}
