@@ -19,6 +19,7 @@ SCHEMA = {
              "crop_size": None, "num_workers": None},
     "select": None,
     "sampler": None, "sampler_attr": None,
+    "loss": {"name": None, "cb_beta": None},
     "model": {"arch": None, "pretrained": None},
     "train": {"epochs": None, "batch_size": None, "shuffle": None,
               "optimizer": {"name": None, "lr": None, "weight_decay": None},
@@ -33,6 +34,7 @@ METHOD_SCHEMA = {
 }
 SAMPLERS = ("none", "class", "group")
 SPD_MODES = ("hard", "soft", "off")
+LOSSES = ("ce", "cb")
 
 
 def _check_keys(cfg, schema, where="config"):
@@ -75,7 +77,15 @@ def validate(cfg):
         raise ValueError(f"sampler must be one of {SAMPLERS}, got {cfg['sampler']!r}")
     if cfg["sampler_attr"] not in demos:
         raise ValueError(f"sampler_attr '{cfg['sampler_attr']}' not in {list(demos)}")
+    loss = cfg["loss"]
+    if loss["name"] not in LOSSES:
+        raise ValueError(f"loss.name must be one of {LOSSES}, got {loss['name']!r}")
+    loss["cb_beta"] = float(loss["cb_beta"])
+    if not 0.0 <= loss["cb_beta"] < 1.0:
+        raise ValueError(f"loss.cb_beta must be in [0, 1), got {loss['cb_beta']}")
     if cfg["method"] == "FairAdaBN":
+        if loss["name"] != "ce":
+            raise ValueError("FairAdaBN has its own CE + SPD loss: set loss.name: ce")
         f = cfg["fairadabn"]
         if f["attr"] not in demos:
             raise ValueError(f"fairadabn.attr '{f['attr']}' not in {list(demos)}")

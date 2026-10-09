@@ -17,6 +17,7 @@ from tqdm import tqdm
 
 from scripts import config as C
 from scripts import engine as E
+from scripts.loss import ClassBalancedCELoss
 from scripts.metrics import save_metrics, save_per_class_tpr
 
 
@@ -25,6 +26,18 @@ def build_optimizer(cfg, net):
     if o["name"] == "adam":
         return torch.optim.Adam(net.parameters(), lr=o["lr"], weight_decay=o["weight_decay"])
     raise ValueError(f"unknown optimizer '{o['name']}' (expected adam)")
+
+
+def build_criterion(cfg, train_df):
+    """ce -> plain cross-entropy; cb -> class-balanced CE with the class counts of the train split."""
+    loss = cfg["loss"]
+    if loss["name"] == "ce":
+        return nn.CrossEntropyLoss()
+    counts = train_df.class_id.value_counts().reindex(range(cfg["data"]["num_classes"]), fill_value=0)
+    criterion = ClassBalancedCELoss(counts.tolist(), beta=loss["cb_beta"])
+    print(f"class-balanced CE (beta {loss['cb_beta']}): train images per class {counts.tolist()}, "
+          f"weights {[round(w, 4) for w in criterion.class_weights.tolist()]}")
+    return criterion
 
 
 def build_scheduler(cfg, optimizer):
@@ -80,7 +93,7 @@ def main():
         raise SystemExit("the last train batch has 1 image: the BatchNorm1d of the ArcFace head "
                          "cannot train on it. Change train.batch_size.")
     net = E.build_model(cfg).to(device)
-    criterion = nn.CrossEntropyLoss()
+    criterion = build_criterion(cfg, loaders["train_df"]).to(device)
     optimizer = build_optimizer(cfg, net)
     scheduler = build_scheduler(cfg, optimizer)
 
