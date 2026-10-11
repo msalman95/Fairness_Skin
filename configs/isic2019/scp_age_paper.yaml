@@ -1,0 +1,71 @@
+# SCP (paper: Kong et al., "Achieving Fairness Through Channel Pruning for Dermatological
+# Disease Diagnosis", MICCAI 2024), pruning by age, on the ISIC 2019 "paper" split
+# (60/20/20, seed 4242).
+# Starts from a trained baseline run (scp.stage1) with the same seed, then trains 30
+# epochs in 3 rounds of 10. Before each round, the layer4 channels of the current model
+# are scored on the train split with the SNNL-Fair score of the age label (paper Eq. 1:
+# squared Euclidean distance, T = 1, batches of 128), and the 2% lowest-score channels
+# not pruned yet are pruned (set to 0 for all images): 10 per round, 30 in total.
+# Each round gets a new optimizer. Fine-tune settings of GIM: Adam lr 1e-5, no weight
+# decay, no scheduler. Other settings are the baseline's (batch 256, shuffle, no sampler).
+# Checkpoints (best_*, last) are picked over all 30 epochs.
+# Run:  python train.py --config configs/isic2019/baseline_paper.yaml --seed 42   (stage 1)
+#       python train.py --config configs/isic2019/scp_age_paper.yaml --seed 42
+#       python test.py  --config configs/isic2019/scp_age_paper.yaml --seed 42
+
+name: scp_age_paper            # output folder: outputs/<dataset>/<split>/<name>/stage1_<scp.stage1_ckpt>/
+method: SCP
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: isic2019            # only isic2019 for now
+  root: /local/scratch/datasets/Medical/ISIC2019   # split CSVs, image folders, hold-out CSV
+  split: paper                 # paper (val + test + hold_out_test_set) | lesion8020 (val + hold_out_test_set)
+  num_classes: 8
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  sex: Male
+  age: Young
+
+# SCP: one layer4 channel mask for all images; the attribute is used only for the score.
+scp:
+  attr: age                    # sex | age: the sensitive label of the SNNL-Fair score
+  ratio: 0.02                  # channels pruned per round: int(0.02 * 512) = 10 (paper)
+  rounds: 3                    # score + prune rounds; train.epochs / rounds epochs each (paper: 3)
+  temperature: 1.0             # T of the score (paper gives none; official code: 1)
+  score_batch: 128             # images per score batch (paper gives none; official code: 128)
+  stage1: baseline_paper       # run name of the start model (same split and seed)
+  stage1_ckpt: last            # last | best_acc | best_bacc | best_f1 | best_sex | best_age
+
+sampler: none                  # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: sex              # axis for sampler: group (also the dataset's "sensitive" key)
+
+loss:
+  name: ce                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
+
+model:
+  arch: resnet18               # resnet18 only for SCP
+  pretrained: false            # weights come from scp.stage1
+
+train:
+  epochs: 30                   # 3 rounds x 10
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-5
+    weight_decay: 0.0
+  scheduler:
+    name: none                 # none (constant lr) | step (StepLR, with step_size and gamma)
+
+metrics:
+  save_per_class_tpr: false    # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
+
+output_root: outputs
