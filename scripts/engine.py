@@ -67,6 +67,8 @@ def build_model(cfg, pretrained=None):
     if cfg["method"] == "GIM":                   # weights come from the stage 1 checkpoint
         return build_gim(m["arch"], cfg["data"]["num_classes"],
                          num_groups=len(DEMO_PRESETS[cfg["gim"]["attr"]]))
+    if cfg["method"] == "SCP":                   # one mask for all images (group 0)
+        return build_gim(m["arch"], cfg["data"]["num_classes"], num_groups=1)
     if cfg["method"] == "ArcFace":
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
@@ -117,14 +119,22 @@ def evaluate(net, loader, cfg, device, predict=None):
 
 
 def run_meta(cfg, **extra):
-    """Fields of each log row. GIM rows also have stage1_ckpt."""
+    """Fields of each log row. GIM and SCP rows also have stage1_ckpt; SCP rows with an
+    epoch also have the pruning round of that epoch (1, 2, ...)."""
     d = cfg["data"]
-    if cfg["method"] == "GIM":
-        extra = {"stage1_ckpt": cfg["gim"]["stage1_ckpt"], **extra}
+    if cfg["method"] in C.STAGE1_SECTION:
+        extra = {"stage1_ckpt": cfg[C.STAGE1_SECTION[cfg["method"]]]["stage1_ckpt"], **extra}
+    if cfg["method"] == "SCP" and "epoch" in extra:
+        extra = {"round": scp_round(cfg, extra["epoch"]), **extra}
     return dict(dataset=d["dataset"], demo="+".join(cfg["select"]), method=cfg["method"],
                 config=cfg["name"], arch=cfg["model"]["arch"], num_classes=d["num_classes"],
                 split=d["split"], sampler=cfg["sampler"], loss=cfg["loss"]["name"],
                 seed=cfg["seed"], **extra)
+
+
+def scp_round(cfg, epoch):
+    """SCP pruning round (1, 2, ...) of a 0-based epoch: each round has epochs / rounds epochs."""
+    return epoch // (cfg["train"]["epochs"] // cfg["scp"]["rounds"]) + 1
 
 
 def fmt(m, cfg):

@@ -1,11 +1,13 @@
-"""Train a model from a YAML config (any method: Vanilla, ArcFace, FairAdaBN, GIM).
+"""Train a model from a YAML config (any method: Vanilla, ArcFace, FairAdaBN, GIM, SCP).
 
     python train.py --config configs/isic2019/baseline_paper.yaml --seed 42 [--device cuda:0]
                     [--set train.epochs=1 model.arch=vgg11_bn ...]
 
 The parts of a training step and of a prediction that change between methods (the
 forward pass, the loss, the eval forward pass, and a prepare step before the first
-epoch: GIM loads its stage 1 model and finds its masks there) are in scripts/methods.py.
+epoch: GIM loads its stage 1 model and finds its masks there; a step before each epoch:
+SCP prunes channels at the start of each round, and then gets a new optimizer) are in
+scripts/methods.py.
 
 Each epoch logs the metrics of every eval split (val, test for the "paper" split,
 hold_out_test_set) for the axes in `select`. One checkpoint is kept for each val
@@ -111,6 +113,9 @@ def main():
 
     best = {n: (-1.0, -1) for n in E.select_keys(cfg)}   # ckpt name -> (best val value, epoch)
     for epoch in range(cfg["train"]["epochs"]):
+        if method.start_epoch(net, loaders, out, epoch):     # the model changed (SCP pruning)
+            optimizer = build_optimizer(cfg, net)
+            scheduler = build_scheduler(cfg, optimizer)
         lr = optimizer.param_groups[0]["lr"]
         tr = train_one_epoch(net, loaders["train"], optimizer, method, epoch, device)
         if scheduler is not None:

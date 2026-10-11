@@ -59,6 +59,8 @@ Done:
       for both splits, with plain-baseline CB configs as its control.
 - [x] GIM (the paper's method) with ResNet18 and the paper's channel score: group
       channel masks by sex or by age, fine-tuned from a baseline run.
+- [x] SCP (Kong et al., MICCAI 2024) with ResNet18 and the paper's SNNL-Fair score:
+      3 rounds of channel pruning by sex or by age, fine-tuned from a baseline run.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -113,8 +115,10 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
   between methods (the train forward pass, the loss, the eval forward pass) are hooks of
   a class in `scripts/methods.py`. Every batch has the sensitive attributes of each image,
   so a method that needs them at train or test time (FairAdaBN, GIM) takes them from the
-  batch. A method that starts from a trained model (GIM) loads it in the `prepare` hook,
-  which `train.py` calls once before the first epoch.
+  batch. A method that starts from a trained model (GIM, SCP) loads it in the `prepare`
+  hook, which `train.py` calls once before the first epoch. A method that changes the
+  model during training (SCP) does it in the `start_epoch` hook, which `train.py` calls
+  before each epoch; when the model changes, `train.py` makes a new optimizer.
   To add a method: write a subclass of `Method`, add it to `METHODS`, give its config
   section in `scripts/config.py` (`METHOD_SCHEMA`) and its model in `engine.build_model`.
 - Outputs go to `outputs/<dataset>/<split>/<name>/`: `log_seed*.txt` (one JSONL row per
@@ -138,6 +142,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `arcface.*` | only for `method: ArcFace`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 | `gim.*` | only for `method: GIM` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the axis whose groups get their own mask), `ratio` (masked channels per group = `int(ratio * 512)`), `stage1` (run name of the stage 1 model, same split), `stage1_ckpt` (`last` or a `best_*` checkpoint of that run; the seed is the seed of this run) |
+| `scp.*` | only for `method: SCP` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the label of the score), `ratio` (channels pruned per round = `int(ratio * 512)`), `rounds` (prune rounds; `train.epochs` must be a multiple), `temperature` (T of the score), `score_batch` (images per score batch), `stage1`, `stage1_ckpt` (as for GIM) |
 
 Configs:
 - `configs/isic2019/baseline_paper.yaml`: paper training settings on the paper split
@@ -206,6 +211,32 @@ Configs:
     function and masks the highest scores. In the reference ResNet scripts,
     `top_k = 0`, so they mask no channel.
 
+- `configs/isic2019/scp_{sex,age}_{paper,lesion8020}.yaml`: SCP (ref. 9) pruning by sex or
+  by age. Train the baseline of the same split and seed first (stage 1, as for GIM). Notes:
+  - Outputs go to `outputs/<dataset>/<split>/<name>/stage1_<scp.stage1_ckpt>/`. Log and
+    test rows have `stage1_ckpt` and `round` (the pruning round of the epoch).
+  - One run trains `train.epochs` = 30 epochs in `scp.rounds` = 3 rounds of 10, with no
+    reload between rounds. Before each round, the layer4 maps of the current model are
+    taken for every train image (eval transform), and each channel gets the SNNL-Fair
+    score (paper Eq. 1) of the `scp.attr` label: in batches of 128 (seeded shuffle, the
+    last partial batch dropped), the mean over the images of
+    `-log( sum_{j != i, same group} exp(-|m_i - m_j|^2 / T) / sum_{p != i} exp(-|m_i - m_p|^2 / T) )`,
+    with T = 1, then the mean over the batches. A low score means the channel separates
+    the groups. The `int(0.02 * 512) = 10` lowest-score channels not pruned yet are
+    pruned: 10 per round, 30 in total. The scores and the pruned channels of each round
+    are saved to `scp_scores_seed*.pt` in the run folder.
+  - Pruning sets the layer4 output channel to 0 for every image (the same point as the
+    GIM mask), so the test set does not need the attribute. Each round gets a new
+    optimizer: Adam lr 1e-5, no weight decay, no scheduler (the GIM settings; the paper
+    gives none for ISIC). The best_* and last checkpoints are picked over all 30 epochs,
+    and each holds the mask of its epoch.
+  - Differences from the official code (Fitzpatrick17k and VGG-11 only): the code uses
+    the cosine distance and counts the image itself in the same-group sum; we use the
+    paper's squared Euclidean distance and leave the image out. The code prunes the
+    weights of the last conv layer of VGG-11; in ResNet18, the skip connection is added
+    after the last conv, so we prune the layer4 output instead. The paper starts its
+    ISIC result from a FairPrune model; we start from our baseline.
+
 ## References
 
 1. Cassidy et al. Analysis of the ISIC image datasets: Usage, benchmarks and
@@ -225,3 +256,6 @@ Configs:
    Recognition. NeurIPS 2020.
 8. Group-Conditioned Representation Modulation for Fair Skin Disease Diagnosis.
    Code: https://github.com/Gracellgg/Group-Interference-Marking
+9. Kong, Chiu, Zeng, Chen, Ho, Hu, Shi. Achieving Fairness Through Channel Pruning for
+   Dermatological Disease Diagnosis. MICCAI 2024. arXiv:2405.08681.
+   Code: https://github.com/Kqp1227/Sensitive-Channel-Pruning

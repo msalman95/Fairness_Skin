@@ -32,14 +32,18 @@ METHOD_SCHEMA = {
     "FairAdaBN": {"fairadabn": {"attr": None, "spd": None, "lambda_spd": None, "copy_bn": None}},
     "ArcFace": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None}},
     "GIM": {"gim": {"attr": None, "ratio": None, "stage1": None, "stage1_ckpt": None}},
+    "SCP": {"scp": {"attr": None, "ratio": None, "rounds": None, "temperature": None,
+                    "score_batch": None, "stage1": None, "stage1_ckpt": None}},
 }
+# Methods that start from a trained run (stage 1) -> their config section.
+STAGE1_SECTION = {"GIM": "gim", "SCP": "scp"}
 SAMPLERS = ("none", "class", "group")
 SPD_MODES = ("hard", "soft", "off")
 # Loss name -> its extra keys in the loss section (only the loss that uses a key has it).
 LOSS_SCHEMA = {"ce": {}, "cb": {"beta": None}}
 # Scheduler name -> its extra keys in train.scheduler (none: constant lr).
 SCHEDULER_SCHEMA = {"step": {"step_size": None, "gamma": None}, "none": {}}
-GIM_CHANNELS = 512                                # resnet18 layer4
+GIM_CHANNELS = 512                                # resnet18 layer4 (GIM and SCP)
 
 
 def _check_keys(cfg, schema, where="config"):
@@ -119,10 +123,32 @@ def validate(cfg):
         if not 1 <= int(g["ratio"] * GIM_CHANNELS) < GIM_CHANNELS:
             raise ValueError(f"gim.ratio {g['ratio']} masks {int(g['ratio'] * GIM_CHANNELS)} of "
                              f"{GIM_CHANNELS} channels (must be at least 1 and less than all)")
-        if not (g["stage1_ckpt"] == "last" or str(g["stage1_ckpt"]).startswith("best_")):
-            raise ValueError(f"gim.stage1_ckpt must be last or a best_* checkpoint, got {g['stage1_ckpt']!r}")
+    if cfg["method"] == "SCP":
+        p = cfg["scp"]
+        if p["attr"] not in demos:
+            raise ValueError(f"scp.attr '{p['attr']}' not in {list(demos)}")
+        p["ratio"], p["temperature"] = float(p["ratio"]), float(p["temperature"])
+        if not isinstance(p["rounds"], int) or p["rounds"] < 1:
+            raise ValueError(f"scp.rounds must be an integer >= 1, got {p['rounds']!r}")
+        k = int(p["ratio"] * GIM_CHANNELS)
+        if not 1 <= k * p["rounds"] < GIM_CHANNELS:
+            raise ValueError(f"scp.ratio {p['ratio']} prunes {k} channels per round, {k * p['rounds']} "
+                             f"of {GIM_CHANNELS} in {p['rounds']} rounds (must be at least 1 and less than all)")
+        if cfg["train"]["epochs"] % p["rounds"]:
+            raise ValueError(f"train.epochs ({cfg['train']['epochs']}) must be a multiple of "
+                             f"scp.rounds ({p['rounds']}): each round has the same number of epochs")
+        if p["temperature"] <= 0:
+            raise ValueError(f"scp.temperature must be > 0, got {p['temperature']}")
+        if not isinstance(p["score_batch"], int) or p["score_batch"] < 2:
+            raise ValueError(f"scp.score_batch must be an integer >= 2, got {p['score_batch']!r}")
+    if cfg["method"] in STAGE1_SECTION:
+        sec = STAGE1_SECTION[cfg["method"]]
+        ckpt = cfg[sec]["stage1_ckpt"]
+        if not (ckpt == "last" or str(ckpt).startswith("best_")):
+            raise ValueError(f"{sec}.stage1_ckpt must be last or a best_* checkpoint, got {ckpt!r}")
         if cfg["model"]["pretrained"] is not False:
-            raise ValueError("GIM starts from the gim.stage1 checkpoint: set model.pretrained: false")
+            raise ValueError(f"{cfg['method']} starts from the {sec}.stage1 checkpoint: "
+                             "set model.pretrained: false")
     if cfg["method"] == "ArcFace":
         a = cfg["arcface"]
         a["s"], a["m"], a["dropout"] = float(a["s"]), float(a["m"]), float(a["dropout"])
@@ -149,12 +175,12 @@ def load_config(path, overrides=()):
 
 
 def out_dir(cfg):
-    """<output_root>/<dataset>/<split>/<name>/; GIM adds stage1_<gim.stage1_ckpt>/, so runs
-    from different stage 1 checkpoints do not overwrite each other."""
+    """<output_root>/<dataset>/<split>/<name>/; GIM and SCP add stage1_<stage1_ckpt>/, so
+    runs from different stage 1 checkpoints do not overwrite each other."""
     d = cfg["data"]
     path = os.path.join(cfg["output_root"], d["dataset"], d["split"], cfg["name"])
-    if cfg["method"] == "GIM":
-        path = os.path.join(path, f"stage1_{cfg['gim']['stage1_ckpt']}")
+    if cfg["method"] in STAGE1_SECTION:
+        path = os.path.join(path, f"stage1_{cfg[STAGE1_SECTION[cfg['method']]]['stage1_ckpt']}")
     return path
 
 
