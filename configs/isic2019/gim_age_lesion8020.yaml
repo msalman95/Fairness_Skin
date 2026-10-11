@@ -10,7 +10,7 @@
 #       python train.py --config configs/isic2019/gim_age_lesion8020.yaml --seed 42
 #       python test.py  --config configs/isic2019/gim_age_lesion8020.yaml --seed 42
 
-name: gim_age_lesion8020       # output folder: outputs/<dataset>/<split>/<name>/
+name: gim_age_lesion8020       # output folder: outputs/<dataset>/<split>/<name>/stage1_<gim.stage1_ckpt>/
 method: GIM
 seed: 42                       # --seed overrides
 device: cuda:1                 # --device overrides (falls back to cpu without CUDA)

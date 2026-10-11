@@ -117,7 +117,10 @@ def evaluate(net, loader, cfg, device, predict=None):
 
 
 def run_meta(cfg, **extra):
+    """Fields of each log row. GIM rows also have stage1_ckpt."""
     d = cfg["data"]
+    if cfg["method"] == "GIM":
+        extra = {"stage1_ckpt": cfg["gim"]["stage1_ckpt"], **extra}
     return dict(dataset=d["dataset"], demo="+".join(cfg["select"]), method=cfg["method"],
                 config=cfg["name"], arch=cfg["model"]["arch"], num_classes=d["num_classes"],
                 split=d["split"], sampler=cfg["sampler"], loss=cfg["loss"]["name"],

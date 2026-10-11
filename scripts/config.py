@@ -149,8 +149,13 @@ def load_config(path, overrides=()):
 
 
 def out_dir(cfg):
+    """<output_root>/<dataset>/<split>/<name>/; GIM adds stage1_<gim.stage1_ckpt>/, so runs
+    from different stage 1 checkpoints do not overwrite each other."""
     d = cfg["data"]
-    return os.path.join(cfg["output_root"], d["dataset"], d["split"], cfg["name"])
+    path = os.path.join(cfg["output_root"], d["dataset"], d["split"], cfg["name"])
+    if cfg["method"] == "GIM":
+        path = os.path.join(path, f"stage1_{cfg['gim']['stage1_ckpt']}")
+    return path
 
 
 def demos(cfg):

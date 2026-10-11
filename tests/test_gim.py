@@ -191,6 +191,19 @@ def test_stage1_path_uses_seed_and_ckpt(tmp_path):
                                               "best_bacc_seed43.pth")
 
 
+def test_out_dir_has_one_subfolder_per_stage1_ckpt(tmp_path):
+    """GIM runs from different stage 1 checkpoints do not overwrite each other; log rows
+    say which checkpoint; other methods keep <name>/."""
+    a, b = gim_cfg(tmp_path, stage1_ckpt="last"), gim_cfg(tmp_path, stage1_ckpt="best_bacc")
+    base = os.path.join(str(tmp_path), "isic2019", "paper", "gim_sex_paper")
+    assert C.out_dir(a) == os.path.join(base, "stage1_last")
+    assert C.out_dir(b) == os.path.join(base, "stage1_best_bacc")
+    assert E.run_meta(b, epoch=0)["stage1_ckpt"] == "best_bacc"
+    van = C.load_config("configs/isic2019/baseline_paper.yaml")
+    assert C.out_dir(van) == os.path.join("outputs", "isic2019", "paper", "baseline_paper")
+    assert "stage1_ckpt" not in E.run_meta(van)
+
+
 @pytest.mark.parametrize("attr, col", [("sex", "sex_binary"), ("age", "age_binary")])
 def test_prepare_loads_stage1_and_sets_masks(tmp_path, attr, col):
     cfg = gim_cfg(tmp_path, attr=attr, ratio=0.02)

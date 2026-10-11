@@ -159,7 +159,9 @@ def gim_masks(scores, ratio):
 def stage1_path(cfg):
     """<output_root>/<dataset>/<split>/<gim.stage1>/<gim.stage1_ckpt>_seed<seed>.pth"""
     g = cfg["gim"]
-    return os.path.join(C.out_dir({**cfg, "name": g["stage1"]}), f"{g['stage1_ckpt']}_seed{cfg['seed']}.pth")
+    d = cfg["data"]
+    return os.path.join(cfg["output_root"], d["dataset"], d["split"], g["stage1"],
+                        f"{g['stage1_ckpt']}_seed{cfg['seed']}.pth")
 
 
 def check_stage1(cfg, s1):
