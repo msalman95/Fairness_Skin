@@ -186,6 +186,10 @@ Configs:
   much of a change comes from the loss and how much from ArcFace.
 - `configs/isic2019/gim_{sex,age}_{paper,lesion8020}.yaml`: GIM (ref. 8) with masks by
   sex or by age. Train the baseline of the same split and seed first (stage 1). Notes on GIM:
+  - Outputs go to `outputs/<dataset>/<split>/<name>/stage1_<gim.stage1_ckpt>/`, so runs
+    from different stage 1 checkpoints are kept apart: for example
+    `--set gim.stage1_ckpt=best_bacc` (same `--set` for `test.py`). Log and test rows
+    have a `stage1_ckpt` field.
   - Stage 1: `gim.stage1_ckpt` of `outputs/<dataset>/<split>/<gim.stage1>/`, with the seed
     of this run (`--seed 43` uses `<stage1_ckpt>_seed43.pth`). Its split, arch, number
     of classes, image size and crop size must be the same as in this config.
