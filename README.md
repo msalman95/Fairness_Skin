@@ -57,6 +57,8 @@ Done:
       sampler, for both splits (PR #14, #15).
 - [x] ArcFace with the class-balanced CE loss (Cui et al., CVPR 2019) and no sampler,
       for both splits, with plain-baseline CB configs as its control.
+- [x] Sub-center ArcFace (Deng et al., ECCV 2020) with the CB loss: K sub-centers per
+      class (`arcface.subcenters`), for a sweep over K = 2..5.
 - [x] GIM (the paper's method) with ResNet18 and the paper's channel score: group
       channel masks by sex or by age, fine-tuned from a baseline run.
 - [x] SCP (Kong et al., MICCAI 2024) with ResNet18 and the paper's SNNL-Fair score:
@@ -139,7 +141,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step` with `step_size` and `gamma`, or `none`: constant lr) |
 | `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
-| `arcface.*` | only for `method: ArcFace`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head) |
+| `arcface.*` | only for `method: ArcFace`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head), `subcenters` (sub-centers per class K; 1 = plain ArcFace) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 | `gim.*` | only for `method: GIM` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the axis whose groups get their own mask), `ratio` (masked channels per group = `int(ratio * 512)`), `stage1` (run name of the stage 1 model, same split), `stage1_ckpt` (`last` or a `best_*` checkpoint of that run; the seed is the seed of this run) |
 | `scp.*` | only for `method: SCP` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the label of the score), `ratio` (channels pruned per round = `int(ratio * 512)`), `rounds` (prune rounds; `train.epochs` must be a multiple), `temperature` (T of the score), `score_batch` (images per score batch), `stage1`, `stage1_ckpt` (as for GIM) |
@@ -189,6 +191,16 @@ Configs:
 - `configs/isic2019/baseline_cb_{paper,lesion8020}.yaml`: the plain baselines with
   `loss.name: cb` (no sampler). They are the control for `arcface_cb_*`: they show how
   much of a change comes from the loss and how much from ArcFace.
+- `configs/isic2019/arcface_subcenter_cb_{paper,lesion8020}.yaml`: Sub-center ArcFace
+  (ref. 10) with the settings of `arcface_cb_*`; only `arcface.subcenters` is different.
+  - The kernel has K columns per class. The cosine of a class is the max over its K
+    sub-centers, in training and at test time. In training the margin is added after
+    the max (paper Eq. 2). `subcenters: 1` is plain ArcFace.
+  - Sweep K with `--set arcface.subcenters=K` (same `--set` for `test.py`). Runs with
+    K > 1 go to `outputs/<dataset>/<split>/<name>/K<K>/`, and their log and test rows
+    have a `subcenters` field.
+  - The paper's second step (drop the non-dominant sub-centers and the far samples, then
+    train again from scratch) is not done.
 - `configs/isic2019/gim_{sex,age}_{paper,lesion8020}.yaml`: GIM (ref. 8) with masks by
   sex or by age. Train the baseline of the same split and seed first (stage 1). Notes on GIM:
   - Outputs go to `outputs/<dataset>/<split>/<name>/stage1_<gim.stage1_ckpt>/`, so runs
@@ -259,3 +271,5 @@ Configs:
 9. Kong, Chiu, Zeng, Chen, Ho, Hu, Shi. Achieving Fairness Through Channel Pruning for
    Dermatological Disease Diagnosis. MICCAI 2024. arXiv:2405.08681.
    Code: https://github.com/Kqp1227/Sensitive-Channel-Pruning
+10. Deng, Guo, Liu, Gong, Zafeiriou. Sub-center ArcFace: Boosting Face Recognition by
+    Large-scale Noisy Web Faces. ECCV 2020.

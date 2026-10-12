@@ -72,7 +72,8 @@ def build_model(cfg, pretrained=None):
     if cfg["method"] == "ArcFace":
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
-                             s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained)
+                             s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained,
+                             subcenters=a["subcenters"])
     return build_backbone(m["arch"], cfg["data"]["num_classes"], pretrained=pretrained)
 
 
@@ -120,8 +121,11 @@ def evaluate(net, loader, cfg, device, predict=None):
 
 def run_meta(cfg, **extra):
     """Fields of each log row. GIM and SCP rows also have stage1_ckpt; SCP rows with an
-    epoch also have the pruning round of that epoch (1, 2, ...)."""
+    epoch also have the pruning round of that epoch (1, 2, ...). Sub-center ArcFace rows
+    (arcface.subcenters > 1) also have subcenters."""
     d = cfg["data"]
+    if C.subcenters(cfg) > 1:
+        extra = {"subcenters": C.subcenters(cfg), **extra}
     if cfg["method"] in C.STAGE1_SECTION:
         extra = {"stage1_ckpt": cfg[C.STAGE1_SECTION[cfg["method"]]]["stage1_ckpt"], **extra}
     if cfg["method"] == "SCP" and "epoch" in extra:
