@@ -32,6 +32,7 @@ arcface:
   m: 0.1                       # additive angular margin on the true class, radians (ArcFace paper: 0.5)
   embedding_dim: 128
   dropout: 0.2
+  k: 1                         # sub-centers per class (1 = ArcFace; >1 = Sub-center ArcFace, Deng et al., ECCV 2020)
 
 sampler: none                  # none | class (inverse class frequency) | group (inverse group frequency)
 sampler_attr: sex              # axis for sampler: group (also the dataset's "sensitive" key)

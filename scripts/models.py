@@ -166,21 +166,29 @@ class ArcHead(nn.Module):
 
 
 class ArcFace(nn.Module):
-    """Additive angular margin. kernel: (embedding_dim, num_classes), one column per class.
+    """Additive angular margin. kernel: (embedding_dim, num_classes * k), k columns per class
+    (class c: columns c*k ... c*k + k-1). k = 1 is ArcFace (Deng et al., CVPR 2019); k > 1 is
+    Sub-center ArcFace (Deng et al., ECCV 2020): the cosine of a class is the max over its k
+    sub-centers, then the margin and the softmax over classes as for k = 1.
 
     forward(emb, labels) -> s * cos(theta + m) for the true class, s * cos(theta) for the others.
     forward(emb)         -> s * cos(theta) for all classes (no margin: eval).
     emb must be L2-normalized.
     """
 
-    def __init__(self, embedding_dim=128, num_classes=8, s=4.0, m=0.1):
+    def __init__(self, embedding_dim=128, num_classes=8, s=4.0, m=0.1, k=1):
         super().__init__()
-        self.kernel = nn.Parameter(torch.empty(embedding_dim, num_classes))
+        self.kernel = nn.Parameter(torch.empty(embedding_dim, num_classes * k))
         self.kernel.data.uniform_(-1, 1).renorm_(2, 1, 1e-5).mul_(1e5)
-        self.s, self.m, self.eps = s, m, 1e-4
+        self.s, self.m, self.k, self.eps = s, m, k, 1e-4
+
+    def subcenter_cosine(self, emb):
+        """(batch, num_classes, k): cosine to every sub-center."""
+        cos = (emb @ F.normalize(self.kernel, p=2, dim=0)).clamp(-1 + self.eps, 1 - self.eps)
+        return cos.view(len(emb), -1, self.k)
 
     def cosine(self, emb):
-        return (emb @ F.normalize(self.kernel, p=2, dim=0)).clamp(-1 + self.eps, 1 - self.eps)
+        return self.subcenter_cosine(emb).max(dim=2).values
 
     def forward(self, emb, labels=None):
         cos = self.cosine(emb)
@@ -199,10 +207,10 @@ class ArcFaceModel(nn.Module):
     given, not on train / eval mode.
     """
 
-    def __init__(self, backbone, num_classes, embedding_dim=128, s=4.0, m=0.1):
+    def __init__(self, backbone, num_classes, embedding_dim=128, s=4.0, m=0.1, k=1):
         super().__init__()
         self.backbone = backbone
-        self.arcface = ArcFace(embedding_dim, num_classes, s=s, m=m)
+        self.arcface = ArcFace(embedding_dim, num_classes, s=s, m=m, k=k)
 
     def embed(self, x):
         """L2-normalized embeddings."""
@@ -213,15 +221,16 @@ class ArcFaceModel(nn.Module):
 
 
 def build_arcface(arch: str, num_classes: int, embedding_dim: int = 128, s: float = 4.0,
-                  m: float = 0.1, dropout: float = 0.2, pretrained: bool = True):
+                  m: float = 0.1, dropout: float = 0.2, pretrained: bool = True, k: int = 1):
     """ArcFace model on build_backbone(arch): the last Linear is replaced by an ArcHead
-    (512 -> embedding_dim for resnet18, 4096 -> embedding_dim for vgg11_bn)."""
+    (512 -> embedding_dim for resnet18, 4096 -> embedding_dim for vgg11_bn).
+    k: sub-centers per class (1 = ArcFace)."""
     bb = build_backbone(arch, num_classes, pretrained=pretrained)
     if arch.lower() == "resnet18":
         bb.fc = ArcHead(bb.fc.in_features, embedding_dim, dropout)
     else:                                                          # vgg11_bn
         bb.classifier[-1] = ArcHead(bb.classifier[-1].in_features, embedding_dim, dropout)
-    return ArcFaceModel(bb, num_classes, embedding_dim, s=s, m=m)
+    return ArcFaceModel(bb, num_classes, embedding_dim, s=s, m=m, k=k)
 
 
 # ---------------- GIM: group channel masks ----------------

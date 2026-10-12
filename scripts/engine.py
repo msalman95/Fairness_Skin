@@ -72,7 +72,7 @@ def build_model(cfg, pretrained=None):
     if cfg["method"] == "ArcFace":
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
-                             s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained)
+                             s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained, k=a["k"])
     return build_backbone(m["arch"], cfg["data"]["num_classes"], pretrained=pretrained)
 
 

@@ -35,7 +35,7 @@ def fake_loader(n_batches=2, bs=6, seed=0):
 def test_config_is_classsampler_baseline_plus_arcface(path):
     """Only name, method and the arcface section differ from the class-sampler baseline."""
     cfg = C.load_config(f"configs/isic2019/{path}.yaml")
-    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 128, "dropout": 0.2}
+    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 128, "dropout": 0.2, "k": 1}
     base = raw(path.replace("arcface", "baseline_classsampler"))
     ours = raw(path)
     assert ours.pop("arcface") and ours.pop("name") == path and ours.pop("method") == "ArcFace"
@@ -47,6 +47,9 @@ def test_config_is_classsampler_baseline_plus_arcface(path):
     (lambda c: c.pop("arcface"), "missing keys"),
     (lambda c: c["arcface"].pop("m"), "missing keys"),
     (lambda c: c["arcface"].update(dropout=1.0), "arcface.dropout"),
+    (lambda c: c["arcface"].pop("k"), "missing keys"),
+    (lambda c: c["arcface"].update(k=0), "arcface.k"),
+    (lambda c: c["arcface"].update(k=2.0), "arcface.k"),
 ])
 def test_config_errors(change, msg):
     cfg = raw("arcface_paper")
@@ -98,3 +101,13 @@ def test_evaluate_uses_no_margin():
                           for b in loader])
     lab = torch.cat([b["class_id"] for b in loader])
     assert m["Accuracy"] == round(float((pred == lab).float().mean()), 4)
+
+
+@pytest.mark.parametrize("k", [3, 4, 5])
+def test_subcenter_configs_differ_from_arcface_cb_only_in_k(k):
+    base, ours = raw("arcface_cb_lesion8020"), raw(f"arcface_cb_k{k}_lesion8020")
+    assert ours.pop("name") == f"arcface_cb_k{k}_lesion8020" and base.pop("name")
+    assert ours["arcface"].pop("k") == k and base["arcface"].pop("k") == 1
+    assert ours == base
+    net = E.build_model(C.load_config(f"configs/isic2019/arcface_cb_k{k}_lesion8020.yaml"), pretrained=False)
+    assert net.arcface.kernel.shape == (128, NUM_CLASSES * k)

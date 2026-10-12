@@ -30,7 +30,7 @@ SCHEMA = {
 # Sections that only some methods have: method -> {section: schema}.
 METHOD_SCHEMA = {
     "FairAdaBN": {"fairadabn": {"attr": None, "spd": None, "lambda_spd": None, "copy_bn": None}},
-    "ArcFace": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None}},
+    "ArcFace": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None, "k": None}},
     "GIM": {"gim": {"attr": None, "ratio": None, "stage1": None, "stage1_ckpt": None}},
     "SCP": {"scp": {"attr": None, "ratio": None, "rounds": None, "temperature": None,
                     "score_batch": None, "stage1": None, "stage1_ckpt": None}},
@@ -154,6 +154,8 @@ def validate(cfg):
         a["s"], a["m"], a["dropout"] = float(a["s"]), float(a["m"]), float(a["dropout"])
         if not 0.0 <= a["dropout"] < 1.0:
             raise ValueError(f"arcface.dropout must be in [0, 1), got {a['dropout']}")
+        if not isinstance(a["k"], int) or a["k"] < 1:
+            raise ValueError(f"arcface.k must be an integer >= 1, got {a['k']}")
     # PyYAML reads "1e-4" (no dot) as a string; make the numbers numbers.
     opt, sch = cfg["train"]["optimizer"], cfg["train"]["scheduler"]
     opt["lr"], opt["weight_decay"] = float(opt["lr"]), float(opt["weight_decay"])
