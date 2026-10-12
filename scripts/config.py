@@ -30,7 +30,8 @@ SCHEMA = {
 # Sections that only some methods have: method -> {section: schema}.
 METHOD_SCHEMA = {
     "FairAdaBN": {"fairadabn": {"attr": None, "spd": None, "lambda_spd": None, "copy_bn": None}},
-    "ArcFace": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None}},
+    "ArcFace": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None,
+                            "subcenters": None}},
     "GIM": {"gim": {"attr": None, "ratio": None, "stage1": None, "stage1_ckpt": None}},
     "SCP": {"scp": {"attr": None, "ratio": None, "rounds": None, "temperature": None,
                     "score_batch": None, "stage1": None, "stage1_ckpt": None}},
@@ -154,6 +155,8 @@ def validate(cfg):
         a["s"], a["m"], a["dropout"] = float(a["s"]), float(a["m"]), float(a["dropout"])
         if not 0.0 <= a["dropout"] < 1.0:
             raise ValueError(f"arcface.dropout must be in [0, 1), got {a['dropout']}")
+        if not isinstance(a["subcenters"], int) or isinstance(a["subcenters"], bool) or a["subcenters"] < 1:
+            raise ValueError(f"arcface.subcenters must be an integer >= 1, got {a['subcenters']!r}")
     # PyYAML reads "1e-4" (no dot) as a string; make the numbers numbers.
     opt, sch = cfg["train"]["optimizer"], cfg["train"]["scheduler"]
     opt["lr"], opt["weight_decay"] = float(opt["lr"]), float(opt["weight_decay"])
@@ -176,12 +179,20 @@ def load_config(path, overrides=()):
 
 def out_dir(cfg):
     """<output_root>/<dataset>/<split>/<name>/; GIM and SCP add stage1_<stage1_ckpt>/, so
-    runs from different stage 1 checkpoints do not overwrite each other."""
+    runs from different stage 1 checkpoints do not overwrite each other. Sub-center ArcFace
+    (arcface.subcenters K > 1) adds K<K>/ for the same reason."""
     d = cfg["data"]
     path = os.path.join(cfg["output_root"], d["dataset"], d["split"], cfg["name"])
     if cfg["method"] in STAGE1_SECTION:
         path = os.path.join(path, f"stage1_{cfg[STAGE1_SECTION[cfg['method']]]['stage1_ckpt']}")
+    if subcenters(cfg) > 1:
+        path = os.path.join(path, f"K{subcenters(cfg)}")
     return path
+
+
+def subcenters(cfg):
+    """Sub-centers per class of an ArcFace run (1 = plain ArcFace); 1 for other methods."""
+    return cfg["arcface"]["subcenters"] if cfg["method"] == "ArcFace" else 1
 
 
 def demos(cfg):

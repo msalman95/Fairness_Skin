@@ -35,7 +35,7 @@ def fake_loader(n_batches=2, bs=6, seed=0):
 def test_config_is_classsampler_baseline_plus_arcface(path):
     """Only name, method and the arcface section differ from the class-sampler baseline."""
     cfg = C.load_config(f"configs/isic2019/{path}.yaml")
-    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 128, "dropout": 0.2}
+    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 128, "dropout": 0.2, "subcenters": 1}
     base = raw(path.replace("arcface", "baseline_classsampler"))
     ours = raw(path)
     assert ours.pop("arcface") and ours.pop("name") == path and ours.pop("method") == "ArcFace"
@@ -47,6 +47,9 @@ def test_config_is_classsampler_baseline_plus_arcface(path):
     (lambda c: c.pop("arcface"), "missing keys"),
     (lambda c: c["arcface"].pop("m"), "missing keys"),
     (lambda c: c["arcface"].update(dropout=1.0), "arcface.dropout"),
+    (lambda c: c["arcface"].pop("subcenters"), "missing keys"),
+    (lambda c: c["arcface"].update(subcenters=0), "arcface.subcenters"),
+    (lambda c: c["arcface"].update(subcenters=2.0), "arcface.subcenters"),
 ])
 def test_config_errors(change, msg):
     cfg = raw("arcface_paper")
@@ -98,3 +101,27 @@ def test_evaluate_uses_no_margin():
                           for b in loader])
     lab = torch.cat([b["class_id"] for b in loader])
     assert m["Accuracy"] == round(float((pred == lab).float().mean()), 4)
+
+
+# ---------------- Sub-center ArcFace ----------------
+
+@pytest.mark.parametrize("split", ["paper", "lesion8020"])
+def test_subcenter_configs_differ_only_in_name_and_subcenters(split):
+    ours, base = raw(f"arcface_subcenter_cb_{split}"), raw(f"arcface_cb_{split}")
+    assert ours.pop("name") == f"arcface_subcenter_cb_{split}" and base.pop("name")
+    assert ours["arcface"].pop("subcenters") == 3 and base["arcface"].pop("subcenters") == 1
+    assert ours == base
+
+
+@pytest.mark.parametrize("k", [2, 3, 4, 5])
+def test_subcenter_out_dir_log_row_and_model(k):
+    cfg = C.load_config("configs/isic2019/arcface_subcenter_cb_paper.yaml", [f"arcface.subcenters={k}"])
+    assert C.out_dir(cfg) == f"outputs/isic2019/paper/arcface_subcenter_cb_paper/K{k}"
+    assert E.run_meta(cfg)["subcenters"] == k
+    assert E.build_model(cfg, pretrained=False).arcface.kernel.shape == (128, 8 * k)
+
+
+def test_subcenters_1_keeps_old_out_dir_and_log_row():
+    cfg = C.load_config("configs/isic2019/arcface_cb_paper.yaml")
+    assert C.out_dir(cfg) == "outputs/isic2019/paper/arcface_cb_paper"
+    assert "subcenters" not in E.run_meta(cfg)
