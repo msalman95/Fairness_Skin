@@ -69,11 +69,11 @@ def build_model(cfg, pretrained=None):
                          num_groups=len(DEMO_PRESETS[cfg["gim"]["attr"]]))
     if cfg["method"] == "SCP":                   # one mask for all images (group 0)
         return build_gim(m["arch"], cfg["data"]["num_classes"], num_groups=1)
-    if cfg["method"] == "ArcFace":
+    if cfg["method"] in ("ArcFace", "OTCFA"):     # OTCFA: same model, no sub-centers
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
                              s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained,
-                             subcenters=a["subcenters"])
+                             subcenters=a.get("subcenters", 1))
     return build_backbone(m["arch"], cfg["data"]["num_classes"], pretrained=pretrained)
 
 
@@ -122,8 +122,12 @@ def evaluate(net, loader, cfg, device, predict=None):
 def run_meta(cfg, **extra):
     """Fields of each log row. GIM and SCP rows also have stage1_ckpt; SCP rows with an
     epoch also have the pruning round of that epoch (1, 2, ...). Sub-center ArcFace rows
-    (arcface.subcenters > 1) also have subcenters."""
+    (arcface.subcenters > 1) also have subcenters. OT-CFA rows also have the otcfa settings
+    (otcfa_attrs, otcfa_lam, ...)."""
     d = cfg["data"]
+    if cfg["method"] == "OTCFA":
+        o = cfg["otcfa"]
+        extra = {**{f"otcfa_{k}": ("+".join(v) if k == "attrs" else v) for k, v in o.items()}, **extra}
     if C.subcenters(cfg) > 1:
         extra = {"subcenters": C.subcenters(cfg), **extra}
     if cfg["method"] in C.STAGE1_SECTION:

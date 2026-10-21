@@ -63,6 +63,9 @@ Done:
       channel masks by sex or by age, fine-tuned from a baseline run.
 - [x] SCP (Kong et al., MICCAI 2024) with ResNet18 and the paper's SNNL-Fair score:
       3 rounds of channel pruning by sex or by age, fine-tuned from a baseline run.
+- [x] OT-CFA (our method, lesion split only): ArcFace + CB, plus the same loss on
+      class-conditional Gaussian OT "counterfactual" features between demographic groups,
+      with a null-map control.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -141,9 +144,10 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step` with `step_size` and `gamma`, or `none`: constant lr) |
 | `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
-| `arcface.*` | only for `method: ArcFace`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head), `subcenters` (sub-centers per class K; 1 = plain ArcFace) |
+| `arcface.*` | only for `method: ArcFace` and `OTCFA` (`OTCFA` has no `subcenters`): `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head), `subcenters` (sub-centers per class K; 1 = plain ArcFace) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 | `gim.*` | only for `method: GIM` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the axis whose groups get their own mask), `ratio` (masked channels per group = `int(ratio * 512)`), `stage1` (run name of the stage 1 model, same split), `stage1_ckpt` (`last` or a `best_*` checkpoint of that run; the seed is the seed of this run) |
+| `otcfa.*` | only for `method: OTCFA`: `attrs` (list of axes; the group is their joint value, e.g. `[sex, age]` -> 4 groups), `lam` (weight of the counterfactual loss; 0 = ArcFace + CB), `kappa` (shrinkage of a cell to its class prior, in images), `eps` (ridge on each cell covariance), `cov` (`diag`, `mean` or `full`), `min_cell` (fewer train images: the cell is not a source or a target), `null_map` (shuffle the groups inside each class: the null control), `warmup` (first epoch with the term) |
 | `scp.*` | only for `method: SCP` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the label of the score), `ratio` (channels pruned per round = `int(ratio * 512)`), `rounds` (prune rounds; `train.epochs` must be a multiple), `temperature` (T of the score), `score_batch` (images per score batch), `stage1`, `stage1_ckpt` (as for GIM) |
 
 Configs:
@@ -248,6 +252,33 @@ Configs:
     weights of the last conv layer of VGG-11; in ResNet18, the skip connection is added
     after the last conv, so we prune the layer4 output instead. The paper starts its
     ISIC result from a FairPrune model; we start from our baseline.
+
+- `configs/isic2019/otcfa_cb_lesion8020.yaml`: OT-CFA, our method, with the settings of
+  `arcface_cb_lesion8020` plus an `otcfa` section. Notes:
+  - h is the ArcFace head output before the L2 norm (a forward hook; the model does not
+    change, and a checkpoint loads into a plain ArcFace model). At test time the model is
+    plain ArcFace: no group input.
+  - Before each epoch from `otcfa.warmup` on, h of every train image (eval transform, eval
+    mode) gives the mean and covariance of each (class, group) cell. Each cell is shrunk
+    to its class with `w = n / (n + kappa)`: the mean toward an additive (class + group)
+    weighted least-squares fit of the cell means, the covariance toward the pooled
+    within-group covariance of the class, plus `eps * I`.
+  - Map from group a to group b inside class y: `T(h) = mu_yb + A (h - mu_ya)`.
+    `cov: full`: the Gaussian W2-optimal map (Knott & Smith 1984). `diag`: the ratio of
+    the standard deviations per dimension. `mean`: `A = I`. In 128 dimensions, `full` is
+    mostly estimation noise for cells much smaller than about 1000 images, so the config
+    uses `diag`.
+  - Loss: CB loss of h + `lam` * the CB loss of `normalize(T(h))` toward the same class,
+    for every other group b. Only cells with >= `min_cell` train images are sources or
+    targets. The log has `train/real` and `train/cf`.
+  - `null_map: true`: the groups are shuffled inside each class before the statistics. The
+    cell sizes stay the same, but no cell has a true group difference. Use it as the
+    control: if it gives the same result, the effect is not from the group transport.
+  - Outputs go to `outputs/<dataset>/<split>/<name>/<settings>/`, for example
+    `sex+age_diag_lam1_k10_eps0.01_min10_w5/` (`_null` at the end for the control), so a
+    `--set otcfa.*` sweep does not overwrite other runs (same `--set` for `test.py`). Log
+    and test rows have `otcfa_*` fields. Each run writes the last statistics to
+    `otcfa_stats_seed*.pt`.
 
 ## References
 

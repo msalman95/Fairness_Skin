@@ -35,7 +35,12 @@ METHOD_SCHEMA = {
     "GIM": {"gim": {"attr": None, "ratio": None, "stage1": None, "stage1_ckpt": None}},
     "SCP": {"scp": {"attr": None, "ratio": None, "rounds": None, "temperature": None,
                     "score_batch": None, "stage1": None, "stage1_ckpt": None}},
+    # ArcFace head without sub-centers, plus the OT-CFA term (OT-CFA section of scripts/methods.py).
+    "OTCFA": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
+              "otcfa": {"attrs": None, "lam": None, "kappa": None, "eps": None, "cov": None,
+                        "min_cell": None, "null_map": None, "warmup": None}},
 }
+OTCFA_COV = ("full", "diag", "mean")
 # Methods that start from a trained run (stage 1) -> their config section.
 STAGE1_SECTION = {"GIM": "gim", "SCP": "scp"}
 SAMPLERS = ("none", "class", "group")
@@ -150,13 +155,33 @@ def validate(cfg):
         if cfg["model"]["pretrained"] is not False:
             raise ValueError(f"{cfg['method']} starts from the {sec}.stage1 checkpoint: "
                              "set model.pretrained: false")
-    if cfg["method"] == "ArcFace":
+    if cfg["method"] in ("ArcFace", "OTCFA"):
         a = cfg["arcface"]
         a["s"], a["m"], a["dropout"] = float(a["s"]), float(a["m"]), float(a["dropout"])
         if not 0.0 <= a["dropout"] < 1.0:
             raise ValueError(f"arcface.dropout must be in [0, 1), got {a['dropout']}")
+    if cfg["method"] == "ArcFace":
+        a = cfg["arcface"]
         if not isinstance(a["subcenters"], int) or isinstance(a["subcenters"], bool) or a["subcenters"] < 1:
             raise ValueError(f"arcface.subcenters must be an integer >= 1, got {a['subcenters']!r}")
+    if cfg["method"] == "OTCFA":
+        o = cfg["otcfa"]
+        if not isinstance(o["attrs"], list) or not o["attrs"] or len(set(o["attrs"])) != len(o["attrs"]):
+            raise ValueError(f"otcfa.attrs must be a non-empty list of different axes, got {o['attrs']!r}")
+        for attr in o["attrs"]:
+            if attr not in demos:
+                raise ValueError(f"otcfa.attrs: '{attr}' not in {list(demos)}")
+        o["lam"], o["kappa"], o["eps"] = float(o["lam"]), float(o["kappa"]), float(o["eps"])
+        if o["lam"] < 0 or o["kappa"] < 0 or o["eps"] <= 0:
+            raise ValueError(f"otcfa: need lam >= 0, kappa >= 0, eps > 0, got {o['lam']}, {o['kappa']}, {o['eps']}")
+        if o["cov"] not in OTCFA_COV:
+            raise ValueError(f"otcfa.cov must be one of {OTCFA_COV}, got {o['cov']!r}")
+        if not isinstance(o["min_cell"], int) or isinstance(o["min_cell"], bool) or o["min_cell"] < 0:
+            raise ValueError(f"otcfa.min_cell must be an integer >= 0, got {o['min_cell']!r}")
+        if not isinstance(o["null_map"], bool):
+            raise ValueError(f"otcfa.null_map must be true or false, got {o['null_map']!r}")
+        if not isinstance(o["warmup"], int) or isinstance(o["warmup"], bool) or not 0 <= o["warmup"] < cfg["train"]["epochs"]:
+            raise ValueError(f"otcfa.warmup must be an integer in [0, train.epochs), got {o['warmup']!r}")
     # PyYAML reads "1e-4" (no dot) as a string; make the numbers numbers.
     opt, sch = cfg["train"]["optimizer"], cfg["train"]["scheduler"]
     opt["lr"], opt["weight_decay"] = float(opt["lr"]), float(opt["weight_decay"])
@@ -180,14 +205,24 @@ def load_config(path, overrides=()):
 def out_dir(cfg):
     """<output_root>/<dataset>/<split>/<name>/; GIM and SCP add stage1_<stage1_ckpt>/, so
     runs from different stage 1 checkpoints do not overwrite each other. Sub-center ArcFace
-    (arcface.subcenters K > 1) adds K<K>/ for the same reason."""
+    (arcface.subcenters K > 1) adds K<K>/ for the same reason, and OT-CFA adds otcfa_tag(cfg)/
+    (a --set sweep of the otcfa settings, or the null control, gets its own folder)."""
     d = cfg["data"]
     path = os.path.join(cfg["output_root"], d["dataset"], d["split"], cfg["name"])
     if cfg["method"] in STAGE1_SECTION:
         path = os.path.join(path, f"stage1_{cfg[STAGE1_SECTION[cfg['method']]]['stage1_ckpt']}")
     if subcenters(cfg) > 1:
         path = os.path.join(path, f"K{subcenters(cfg)}")
+    if cfg["method"] == "OTCFA":
+        path = os.path.join(path, otcfa_tag(cfg))
     return path
+
+
+def otcfa_tag(cfg):
+    """All otcfa settings in one folder name, e.g. sex+age_diag_lam1_k10_eps0.01_min10_w5 (+ _null)."""
+    o = cfg["otcfa"]
+    return (f"{'+'.join(o['attrs'])}_{o['cov']}_lam{o['lam']:g}_k{o['kappa']:g}_eps{o['eps']:g}"
+            f"_min{o['min_cell']}_w{o['warmup']}" + ("_null" if o["null_map"] else ""))
 
 
 def subcenters(cfg):
