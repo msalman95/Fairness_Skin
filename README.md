@@ -66,6 +66,8 @@ Done:
 - [x] OT-CFA (our method, lesion split only): ArcFace + CB, plus the same loss on
       class-conditional Gaussian OT "counterfactual" features between demographic groups,
       with a null-map control.
+- [x] FairMoE (Xu et al., MICCAI 2025) with ResNet18: one expert per sex or age group in
+      every block conv, with the train router (group label as input) also at test time.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -119,7 +121,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 - The same two scripts run every method (`method:` in the config). The parts that change
   between methods (the train forward pass, the loss, the eval forward pass) are hooks of
   a class in `scripts/methods.py`. Every batch has the sensitive attributes of each image,
-  so a method that needs them at train or test time (FairAdaBN, GIM) takes them from the
+  so a method that needs them at train or test time (FairAdaBN, GIM, FairMoE) takes them from the
   batch. A method that starts from a trained model (GIM, SCP) loads it in the `prepare`
   hook, which `train.py` calls once before the first epoch. A method that changes the
   model during training (SCP) does it in the `start_epoch` hook, which `train.py` calls
@@ -148,6 +150,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 | `gim.*` | only for `method: GIM` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the axis whose groups get their own mask), `ratio` (masked channels per group = `int(ratio * 512)`), `stage1` (run name of the stage 1 model, same split), `stage1_ckpt` (`last` or a `best_*` checkpoint of that run; the seed is the seed of this run) |
 | `otcfa.*` | only for `method: OTCFA`: `attrs` (list of axes; the group is their joint value, e.g. `[sex, age]` -> 4 groups), `lam` (weight of the counterfactual loss; 0 = ArcFace + CB), `kappa` (shrinkage of a cell to its class prior, in images), `eps` (ridge on each cell covariance), `cov` (`diag`, `mean` or `full`), `min_cell` (fewer train images: the cell is not a source or a target), `null_map` (shuffle the groups inside each class: the null control), `warmup` (first epoch with the term) |
+| `fairmoe.*` | only for `method: FairMoE` (ResNet18): `attr` (`sex` or `age`, one expert per group; the test set needs it too), `mi_weight` (weight of the MI loss) |
 | `scp.*` | only for `method: SCP` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the label of the score), `ratio` (channels pruned per round = `int(ratio * 512)`), `rounds` (prune rounds; `train.epochs` must be a multiple), `temperature` (T of the score), `score_batch` (images per score batch), `stage1`, `stage1_ckpt` (as for GIM) |
 
 Configs:
@@ -280,6 +283,26 @@ Configs:
     and test rows have `otcfa_*` fields. Each run writes the last statistics to
     `otcfa_stats_seed*.pt`.
 
+- `configs/isic2019/fairmoe_{sex,age}_{paper,lesion8020}.yaml`: FairMoE (ref. 11), with the
+  settings of `baseline_classsampler_{paper,lesion8020}` (the official code also uses a class
+  sampler) plus a `fairmoe` section. Notes:
+  - Model (official `MoEResNet18`): conv1 and conv2 of each ResNet18 block (16 layers) are 2
+    expert convs, mixed per image with the weights of a router. The stem, the downsample
+    convs, the BNs and fc are not MoE. Each expert gets the ImageNet conv weight and its own
+    random bias (`bias=True`, default init, as in the official code).
+  - Router: the global mean of the layer input plus the group label (0 or 1) ->
+    Linear(C+1, 128) -> ReLU -> Linear(128, 2) -> softmax, times `alpha_k = 1 / (images of
+    group k in the batch)`, normalized to sum 1. Expert k is the expert of group k.
+  - Loss: CE + `mi_weight` (0.01, paper; official code default 0.1) * the sum over the 16
+    layers of -I(group; expert). The log has `train/ce` and `train/mi`.
+  - Test time: the official code uses a second router without the group label
+    (`router_test`), but that router is never trained. As the authors said, we use the train
+    router, with the group label, at test time too. In eval mode nothing is updated: alpha_k
+    keeps its value from the last train batch before the checkpoint was saved (it is a
+    buffer in the checkpoint). If that last batch is small, its group ratio can be far
+    from the split's.
+  - The paper uses VGG-11 for ISIC 2019, but the official code has only a MoE ResNet18.
+
 ## References
 
 1. Cassidy et al. Analysis of the ISIC image datasets: Usage, benchmarks and
@@ -304,3 +327,6 @@ Configs:
    Code: https://github.com/Kqp1227/Sensitive-Channel-Pruning
 10. Deng, Guo, Liu, Gong, Zafeiriou. Sub-center ArcFace: Boosting Face Recognition by
     Large-scale Noisy Web Faces. ECCV 2020.
+11. Xu, Duan, Liu, Li, Jiang, Lemmon, Jin, Shi. Incorporating Rather Than Eliminating:
+    Achieving Fairness for Skin Disease Diagnosis Through Group-Specific Experts. MICCAI 2025.
+    arXiv 2506.17787. Code: https://github.com/Gracellgg/FairMoE

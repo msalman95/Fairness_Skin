@@ -16,6 +16,7 @@ A method that changes the model during training (SCP prunes channels every few
 epochs) does that in start_epoch(), which train.py calls before each epoch; when it
 returns True, train.py makes a new optimizer (and scheduler). OT-CFA also uses
 start_epoch, to compute its maps (the model does not change: it returns False).
+FairMoE routes each image by its group label in training and at test time.
 """
 import math
 import os
@@ -603,8 +604,42 @@ class OTCFA(ArcFace):
         return real + self.cfg["otcfa"]["lam"] * cf, {"real": real.detach(), "cf": cf.detach()}
 
 
+# ---------------- FairMoE ----------------
+# Paper: Xu et al., "Incorporating Rather Than Eliminating: Achieving Fairness for Skin
+# Disease Diagnosis Through Group-Specific Experts", MICCAI 2025 (arXiv 2506.17787).
+# Official code: github.com/Gracellgg/FairMoE (train_moe.py). Model: scripts/models.py.
+
+class FairMoE(Method):
+    """MoE ResNet18 with one expert per group of fairmoe.attr. Loss: loss.name of the
+    logits + fairmoe.mi_weight * the sum over the MoE layers of -I(group; expert)
+    (official train_moe.py). The router takes the group label, in training and at test
+    time (the authors: use the train router at test time); in eval mode the model
+    changes nothing (alpha_k stays as saved). The test set needs the same attribute."""
+
+    def __init__(self, cfg, device, train_df=None):
+        super().__init__(cfg, device, train_df)
+        self.col = demos_for_dataset(cfg["data"]["dataset"])[cfg["fairmoe"]["attr"]]
+        self._mi = None                                   # MI loss of the last train batch
+
+    def describe(self):
+        f = self.cfg["fairmoe"]
+        return f" | experts by {f['attr']}, mi_weight {f['mi_weight']}"
+
+    def train_logits(self, net, batch):
+        logits = self.predict(net, batch)
+        self._mi = net.mi_loss()
+        return logits
+
+    def loss(self, logits, batch):
+        ce = self.criterion(logits, batch["class_id"].to(self.device))
+        return ce + self.cfg["fairmoe"]["mi_weight"] * self._mi, {"ce": ce.detach(), "mi": self._mi.detach()}
+
+    def predict(self, net, batch):
+        return net(batch["image"].to(self.device), batch[self.col].to(self.device))
+
+
 METHODS = {"Vanilla": Method, "ArcFace": ArcFace, "FairAdaBN": FairAdaBN, "GIM": GIM, "SCP": SCP,
-           "OTCFA": OTCFA}
+           "OTCFA": OTCFA, "FairMoE": FairMoE}
 
 
 def get_method(cfg, device, train_df=None):
