@@ -39,6 +39,7 @@ METHOD_SCHEMA = {
     "OTCFA": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
               "otcfa": {"attrs": None, "lam": None, "kappa": None, "eps": None, "cov": None,
                         "min_cell": None, "null_map": None, "warmup": None}},
+    "FairMoE": {"fairmoe": {"attr": None, "mi_weight": None}},
 }
 OTCFA_COV = ("full", "diag", "mean")
 # Methods that start from a trained run (stage 1) -> their config section.
@@ -182,6 +183,13 @@ def validate(cfg):
             raise ValueError(f"otcfa.null_map must be true or false, got {o['null_map']!r}")
         if not isinstance(o["warmup"], int) or isinstance(o["warmup"], bool) or not 0 <= o["warmup"] < cfg["train"]["epochs"]:
             raise ValueError(f"otcfa.warmup must be an integer in [0, train.epochs), got {o['warmup']!r}")
+    if cfg["method"] == "FairMoE":
+        f = cfg["fairmoe"]
+        if f["attr"] not in demos:
+            raise ValueError(f"fairmoe.attr '{f['attr']}' not in {list(demos)}")
+        f["mi_weight"] = float(f["mi_weight"])
+        if f["mi_weight"] < 0:
+            raise ValueError(f"fairmoe.mi_weight must be >= 0, got {f['mi_weight']}")
     # PyYAML reads "1e-4" (no dot) as a string; make the numbers numbers.
     opt, sch = cfg["train"]["optimizer"], cfg["train"]["scheduler"]
     opt["lr"], opt["weight_decay"] = float(opt["lr"]), float(opt["weight_decay"])

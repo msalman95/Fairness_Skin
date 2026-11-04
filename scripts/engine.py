@@ -8,7 +8,7 @@ from scripts import config as C
 from scripts.datasets import ISIC2019_CONDITIONS, build_isic2019_loaders, isic2019_paths
 from scripts.metrics import (DEMO_PRESETS, compute_multi_demo_metrics, demos_for_dataset,
                              per_class_tpr)
-from scripts.models import build_arcface, build_backbone, build_fairadabn, build_gim
+from scripts.models import build_arcface, build_backbone, build_fairadabn, build_fairmoe, build_gim
 
 
 # Overall val metrics used as stopping criteria: checkpoint best_<name> keeps the epoch
@@ -69,6 +69,9 @@ def build_model(cfg, pretrained=None):
                          num_groups=len(DEMO_PRESETS[cfg["gim"]["attr"]]))
     if cfg["method"] == "SCP":                   # one mask for all images (group 0)
         return build_gim(m["arch"], cfg["data"]["num_classes"], num_groups=1)
+    if cfg["method"] == "FairMoE":                # one expert per group of fairmoe.attr
+        return build_fairmoe(m["arch"], cfg["data"]["num_classes"],
+                             n_experts=len(DEMO_PRESETS[cfg["fairmoe"]["attr"]]), pretrained=pretrained)
     if cfg["method"] in ("ArcFace", "OTCFA"):     # OTCFA: same model, no sub-centers
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
