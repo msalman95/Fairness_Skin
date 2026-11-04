@@ -10,7 +10,9 @@ SCP prunes channels at the start of each round, and then gets a new optimizer) a
 scripts/methods.py.
 
 Each epoch logs the metrics of every eval split (val, test for the "paper" split,
-hold_out_test_set) for the axes in `select`. One checkpoint is kept for each val
+hold_out_test_set) for the axes in `select`. On lesion8020 it also logs val_lesion: val with
+each image weighted by 1 / (val images of its lesion), so each lesion counts once; the
+best_* checkpoints of lesion8020 are selected on val_lesion. One checkpoint is kept for each val
 stopping criterion (scripts/engine.py select_keys): best_acc, best_bacc and best_f1
 (best val Accuracy, Balanced_accuracy, macro F1_score), and best_<axis> for each axis
 in `select` (best val BAcc of the given group). The first epoch wins ties. The last
@@ -68,7 +70,8 @@ def save_ckpt(net, path, cfg, epoch, **extra):
 
 
 def save_best(net, val_metrics, best, out, cfg, epoch):
-    """Save each best_* checkpoint whose val metric beats its best so far.
+    """Save each best_* checkpoint whose val metric beats its best so far. val_metrics are
+    the metrics of E.select_split(cfg): val, or val_lesion (lesion-weighted) on lesion8020.
     best: checkpoint name -> (val value, epoch), updated in place. Returns the log tag."""
     improved = []
     for name, k in E.select_keys(cfg).items():
@@ -76,7 +79,7 @@ def save_best(net, val_metrics, best, out, cfg, epoch):
         if not np.isnan(v) and v > best[name][0]:
             best[name] = (v, epoch)
             save_ckpt(net, os.path.join(out, f"{name}_seed{cfg['seed']}.pth"), cfg, epoch,
-                      select_key=f"val/{k}", select_value=float(v))
+                      select_key=f"{E.select_split(cfg)}/{k}", select_value=float(v))
             improved.append(name[len("best_"):])
     return f"  <- best {','.join(improved)}" if improved else ""
 
@@ -120,7 +123,7 @@ def main():
         tr = train_one_epoch(net, loaders["train"], optimizer, method, epoch, device)
         if scheduler is not None:
             scheduler.step()
-        res = {s: E.evaluate(net, loaders[s], cfg, device, predict=method.predict) for s in splits}
+        res = E.evaluate_epoch(net, loaders, cfg, device, predict=method.predict)
 
         combined = {f"train/{k}": v for k, v in tr.items()}
         for s, (m, _) in res.items():
@@ -128,14 +131,15 @@ def main():
         meta = E.run_meta(cfg, epoch=epoch, lr=lr)   # lr in meta: save_metrics rounds values to 4 dp
         save_metrics(combined, log_path, **meta)
         if cfg["metrics"]["save_per_class_tpr"]:
-            save_per_class_tpr({s: tpr for s, (_, tpr) in res.items()}, tpr_path, **meta)
+            save_per_class_tpr({s: tpr for s, (_, tpr) in res.items() if tpr is not None}, tpr_path, **meta)
 
         save_ckpt(net, os.path.join(out, f"last_seed{seed}.pth"), cfg, epoch)
-        tag = save_best(net, res["val"][0], best, out, cfg, epoch)
+        sel = E.select_split(cfg)
+        tag = save_best(net, res[sel][0], best, out, cfg, epoch)
         head = f"epoch {epoch:3d} | " + " ".join(f"{k} {v:.4f}" for k, v in tr.items()) + " "
-        print(f"{head}| {'val':<17} {E.fmt(res['val'][0], cfg)}{tag}")
-        for s in splits[1:]:
-            print(f"{'':{len(head)}}| {s:<17} {E.fmt(res[s][0], cfg)}")
+        order = [sel] + [s for s in res if s != sel]
+        for i, s in enumerate(order):
+            print(f"{head if i == 0 else '':{len(head)}}| {s:<17} {E.fmt(res[s][0], cfg)}{tag if i == 0 else ''}")
 
     print(f"done (seed {seed}). best val {summary(best, cfg)}; weights + log in '{out}'")
 

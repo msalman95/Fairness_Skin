@@ -46,6 +46,9 @@ Done:
       models by val Male BAcc and val Young BAcc, plus the last epoch (PR #4, #5).
 - [x] One checkpoint for each val stopping criterion: best val Acc, BAcc and F1, best
       val BAcc of each group in `select`, and the last epoch.
+- [x] Lesion-weighted val on lesion8020 (`val_lesion/...` keys): each val image has the
+      weight 1 / (val images of its lesion), so each lesion counts once. The best_*
+      checkpoints of lesion8020 are selected on it; `val/...` (per image) is still logged.
 - [x] YAML configs, with `train.py` and `test.py` in place of `ISIC_2019/baseline.py`,
       and a sampler option (none, class or group) (PR #7).
 - [x] Class-sampler baseline configs for both splits.
@@ -132,6 +135,14 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
   epoch for every eval split), one checkpoint per val stopping criterion
   (`best_acc`, `best_bacc`, `best_f1`, `best_<axis>` and `last`, as `<name>_seed*.pth`),
   `config_seed*.yaml` (the resolved config) and, from `test.py`, `test_seed*.txt`.
+- On `lesion8020`, val holds all images of each of its lesions (2 per lesion on average,
+  more for MEL). Thus the log also has `val_lesion/...`: the same per-image predictions,
+  with the weight 1 / (val images of the lesion) for each image in every metric (fairness
+  gaps and group BAcc too). The best_* checkpoints of `lesion8020` use these keys (the
+  checkpoint's `select_key` says which). The code stops if a val row has no `lesion_id`, or
+  if a lesion has two classes, sexes or age groups. The hold-out test set has no
+  `lesion_id`, so `test.py` stays per image. Runs on `lesion8020` from before this change
+  selected best_* on `val/...`.
 
 ### Config keys
 
