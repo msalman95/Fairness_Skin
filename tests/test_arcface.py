@@ -1,4 +1,4 @@
-"""Tests for the ArcFace config, build_model and the ArcFace method hooks, Sub-center ArcFace,
+"""Tests for the ArcFace config, build_model and the ArcFace method hooks,
 and OT-CFA (ArcFace + Gaussian OT counterfactual features).
 Run: python -m pytest tests/test_arcface.py
 """
@@ -41,7 +41,7 @@ def fake_loader(n_batches=2, bs=6, seed=0):
 def test_config_is_classsampler_baseline_plus_arcface(path):
     """Only name, method and the arcface section differ from the class-sampler baseline."""
     cfg = C.load_config(f"configs/isic2019/{path}.yaml")
-    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 128, "dropout": 0.2, "subcenters": 1}
+    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 128, "dropout": 0.2}
     base = raw(path.replace("arcface", "baseline_classsampler"))
     ours = raw(path)
     assert ours.pop("arcface") and ours.pop("name") == path and ours.pop("method") == "ArcFace"
@@ -53,9 +53,7 @@ def test_config_is_classsampler_baseline_plus_arcface(path):
     (lambda c: c.pop("arcface"), "missing keys"),
     (lambda c: c["arcface"].pop("m"), "missing keys"),
     (lambda c: c["arcface"].update(dropout=1.0), "arcface.dropout"),
-    (lambda c: c["arcface"].pop("subcenters"), "missing keys"),
-    (lambda c: c["arcface"].update(subcenters=0), "arcface.subcenters"),
-    (lambda c: c["arcface"].update(subcenters=2.0), "arcface.subcenters"),
+    (lambda c: c["arcface"].update(extra=1), "unknown keys"),
 ])
 def test_config_errors(change, msg):
     cfg = raw("arcface_paper")
@@ -107,30 +105,6 @@ def test_evaluate_uses_no_margin():
                           for b in loader])
     lab = torch.cat([b["class_id"] for b in loader])
     assert m["Accuracy"] == round(float((pred == lab).float().mean()), 4)
-
-
-# ---------------- Sub-center ArcFace ----------------
-
-@pytest.mark.parametrize("split", ["paper", "lesion8020"])
-def test_subcenter_configs_differ_only_in_name_and_subcenters(split):
-    ours, base = raw(f"arcface_subcenter_cb_{split}"), raw(f"arcface_cb_{split}")
-    assert ours.pop("name") == f"arcface_subcenter_cb_{split}" and base.pop("name")
-    assert ours["arcface"].pop("subcenters") == 3 and base["arcface"].pop("subcenters") == 1
-    assert ours == base
-
-
-@pytest.mark.parametrize("k", [2, 3, 4, 5])
-def test_subcenter_out_dir_log_row_and_model(k):
-    cfg = C.load_config("configs/isic2019/arcface_subcenter_cb_paper.yaml", [f"arcface.subcenters={k}"])
-    assert C.out_dir(cfg) == f"outputs/isic2019/paper/arcface_subcenter_cb_paper/K{k}"
-    assert E.run_meta(cfg)["subcenters"] == k
-    assert E.build_model(cfg, pretrained=False).arcface.kernel.shape == (128, 8 * k)
-
-
-def test_subcenters_1_keeps_old_out_dir_and_log_row():
-    cfg = C.load_config("configs/isic2019/arcface_cb_paper.yaml")
-    assert C.out_dir(cfg) == "outputs/isic2019/paper/arcface_cb_paper"
-    assert "subcenters" not in E.run_meta(cfg)
 
 
 # ---------------- OT-CFA ----------------
@@ -333,10 +307,10 @@ def ot_step(net, method, loaders, tmp_path):
     return method.loss(method.train_logits(net, batch), batch)
 
 
-def test_otcfa_build_model_is_arcface_without_subcenters():
+def test_otcfa_build_model_is_arcface():
     cfg = ot_cfg()
     net = E.build_model(cfg, pretrained=False)
-    assert isinstance(net, ArcFaceModel) and net.arcface.subcenters == 1
+    assert isinstance(net, ArcFaceModel) and net.arcface.kernel.shape == (128, 8)
     assert get_method(cfg, "cpu").needs_train_eval
 
 
@@ -454,14 +428,14 @@ def test_otcfa_predict_needs_no_group():
 def test_otcfa_config_is_arcface_cb_plus_otcfa():
     ours, base = raw("otcfa_cb_lesion8020"), raw("arcface_cb_lesion8020")
     assert ours.pop("otcfa") and ours.pop("name") == "otcfa_cb_lesion8020" and ours.pop("method") == "OTCFA"
-    base.pop("name"); base.pop("method"); base["arcface"].pop("subcenters")
+    base.pop("name"); base.pop("method")
     assert ours == base
 
 
 @pytest.mark.parametrize("change, msg", [
     (lambda c: c.pop("otcfa"), "missing keys"),
     (lambda c: c["otcfa"].pop("null_map"), "missing keys"),
-    (lambda c: c["arcface"].update(subcenters=1), "unknown keys"),
+    (lambda c: c["arcface"].update(extra=1), "unknown keys"),
     (lambda c: c["otcfa"].update(attrs=[]), "otcfa.attrs"),
     (lambda c: c["otcfa"].update(attrs=["sex", "sex"]), "otcfa.attrs"),
     (lambda c: c["otcfa"].update(attrs=["skin_color"]), "otcfa.attrs"),

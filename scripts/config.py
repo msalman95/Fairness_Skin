@@ -30,12 +30,11 @@ SCHEMA = {
 # Sections that only some methods have: method -> {section: schema}.
 METHOD_SCHEMA = {
     "FairAdaBN": {"fairadabn": {"attr": None, "spd": None, "lambda_spd": None, "copy_bn": None}},
-    "ArcFace": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None,
-                            "subcenters": None}},
+    "ArcFace": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None}},
     "GIM": {"gim": {"attr": None, "ratio": None, "stage1": None, "stage1_ckpt": None}},
     "SCP": {"scp": {"attr": None, "ratio": None, "rounds": None, "temperature": None,
                     "score_batch": None, "stage1": None, "stage1_ckpt": None}},
-    # ArcFace head without sub-centers, plus the OT-CFA term (OT-CFA section of scripts/methods.py).
+    # ArcFace head, plus the OT-CFA term (OT-CFA section of scripts/methods.py).
     "OTCFA": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
               "otcfa": {"attrs": None, "lam": None, "kappa": None, "eps": None, "cov": None,
                         "min_cell": None, "null_map": None, "warmup": None}},
@@ -161,10 +160,6 @@ def validate(cfg):
         a["s"], a["m"], a["dropout"] = float(a["s"]), float(a["m"]), float(a["dropout"])
         if not 0.0 <= a["dropout"] < 1.0:
             raise ValueError(f"arcface.dropout must be in [0, 1), got {a['dropout']}")
-    if cfg["method"] == "ArcFace":
-        a = cfg["arcface"]
-        if not isinstance(a["subcenters"], int) or isinstance(a["subcenters"], bool) or a["subcenters"] < 1:
-            raise ValueError(f"arcface.subcenters must be an integer >= 1, got {a['subcenters']!r}")
     if cfg["method"] == "OTCFA":
         o = cfg["otcfa"]
         if not isinstance(o["attrs"], list) or not o["attrs"] or len(set(o["attrs"])) != len(o["attrs"]):
@@ -212,15 +207,12 @@ def load_config(path, overrides=()):
 
 def out_dir(cfg):
     """<output_root>/<dataset>/<split>/<name>/; GIM and SCP add stage1_<stage1_ckpt>/, so
-    runs from different stage 1 checkpoints do not overwrite each other. Sub-center ArcFace
-    (arcface.subcenters K > 1) adds K<K>/ for the same reason, and OT-CFA adds otcfa_tag(cfg)/
+    runs from different stage 1 checkpoints do not overwrite each other. OT-CFA adds otcfa_tag(cfg)/
     (a --set sweep of the otcfa settings, or the null control, gets its own folder)."""
     d = cfg["data"]
     path = os.path.join(cfg["output_root"], d["dataset"], d["split"], cfg["name"])
     if cfg["method"] in STAGE1_SECTION:
         path = os.path.join(path, f"stage1_{cfg[STAGE1_SECTION[cfg['method']]]['stage1_ckpt']}")
-    if subcenters(cfg) > 1:
-        path = os.path.join(path, f"K{subcenters(cfg)}")
     if cfg["method"] == "OTCFA":
         path = os.path.join(path, otcfa_tag(cfg))
     return path
@@ -231,11 +223,6 @@ def otcfa_tag(cfg):
     o = cfg["otcfa"]
     return (f"{'+'.join(o['attrs'])}_{o['cov']}_lam{o['lam']:g}_k{o['kappa']:g}_eps{o['eps']:g}"
             f"_min{o['min_cell']}_w{o['warmup']}" + ("_null" if o["null_map"] else ""))
-
-
-def subcenters(cfg):
-    """Sub-centers per class of an ArcFace run (1 = plain ArcFace); 1 for other methods."""
-    return cfg["arcface"]["subcenters"] if cfg["method"] == "ArcFace" else 1
 
 
 def demos(cfg):
