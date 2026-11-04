@@ -80,25 +80,60 @@ def build_model(cfg, pretrained=None):
     return build_backbone(m["arch"], cfg["data"]["num_classes"], pretrained=pretrained)
 
 
-def group_bacc(lab, pred, groups):
-    """Balanced accuracy inside each group, and the worst group, for each axis."""
+def group_bacc(lab, pred, groups, sample_weight=None):
+    """Balanced accuracy inside each group, and the worst group, for each axis
+    (weighted if sample_weight is given)."""
     out = {}
     for d, g in groups.items():
         vals = []
         for gval, gname in DEMO_PRESETS[d].items():
             m = g == gval
+            sw = None if sample_weight is None else sample_weight[m]
             with warnings.catch_warnings():       # y_pred may hold classes absent from the group
                 warnings.simplefilter("ignore")
-                v = balanced_accuracy_score(lab[m], pred[m]) if m.any() else float("nan")
+                v = balanced_accuracy_score(lab[m], pred[m], sample_weight=sw) if m.any() else float("nan")
             out[f"{d}/{gname}_BAcc"] = v
             vals.append(v)
         out[f"{d}/worst_group_BAcc"] = float(np.nanmin(vals)) if not np.all(np.isnan(vals)) else float("nan")
     return out
 
 
+# Lesion-weighted val ("val_lesion"): on these split conditions, val holds every image of
+# each of its lesions, so a lesion with many images would count many times. "val_lesion"
+# gives each image the weight 1 / (val images of its lesion): each lesion counts 1 in total.
+# The predictions are the same per-image predictions as "val"; only the weights change.
+# The best_* checkpoints of these conditions are selected on "val_lesion".
+LESION_VAL = {"lesion8020"}
+
+
+def select_split(cfg):
+    """Log split whose metrics pick the best_* checkpoints: val_lesion (lesion8020) or val."""
+    return "val_lesion" if cfg["data"]["split"] in LESION_VAL else "val"
+
+
+def lesion_weights(df, cols=("class_id", "sex_binary", "age_binary")):
+    """1 / (number of rows of the lesion) for each row of df, in row order.
+
+    Stops if a row has no lesion_id, or if a column in cols has more than one value in a
+    lesion (then a lesion would be in two classes or two groups, and its weight of 1 would
+    be split over them)."""
+    if "lesion_id" not in df.columns:
+        raise ValueError("lesion-weighted metrics need a lesion_id column")
+    lid = df["lesion_id"].astype("string").str.strip()
+    if (lid.isna() | (lid == "")).any():
+        raise ValueError(f"{int((lid.isna() | (lid == '')).sum())} rows have no lesion_id")
+    for c in cols:
+        if c in df.columns:
+            n = df.groupby(lid)[c].nunique()
+            if (n > 1).any():
+                raise ValueError(f"{int((n > 1).sum())} lesions have more than one {c}, "
+                                 f"e.g. {n.index[n > 1][:3].tolist()}")
+    return 1.0 / df.groupby(lid)[df.columns[0]].transform("size").to_numpy(float)
+
+
 @torch.no_grad()
-def evaluate(net, loader, cfg, device, predict=None):
-    """Metrics for the selected axes only; per-class TPR if the config asks for it.
+def predict_split(net, loader, cfg, device, predict=None):
+    """Per-image predictions, labels and group arrays (selected axes) of one split.
 
     predict(net, batch) -> logits in batch row order. Default: net(images).
     Methods that need more than the images (e.g. FairAdaBN's group) give their own.
@@ -106,7 +141,6 @@ def evaluate(net, loader, cfg, device, predict=None):
     if predict is None:
         predict = lambda net, batch: net(batch["image"].to(device))
     demos = C.demos(cfg)
-    num_classes = cfg["data"]["num_classes"]
     net.eval()
     P, L, G = [], [], {d: [] for d in demos}
     for batch in loader:
@@ -115,11 +149,40 @@ def evaluate(net, loader, cfg, device, predict=None):
             G[d].append(batch[col])
     pred = torch.cat(P).numpy(); lab = torch.cat(L).numpy()
     groups = {d: torch.cat(g).numpy() for d, g in G.items()}
+    return pred, lab, groups
+
+
+def split_metrics(pred, lab, groups, cfg, sample_weight=None):
+    """Metrics for the selected axes; per-class TPR if the config asks for it (not weighted:
+    it is None when sample_weight is given)."""
+    num_classes = cfg["data"]["num_classes"]
     m = compute_multi_demo_metrics(lab, pred, groups, num_classes=num_classes,
-                                   skip_empty_classes=cfg["metrics"]["skip_empty_classes"])
-    m.update(group_bacc(lab, pred, groups))
-    tpr = per_class_tpr(lab, pred, groups, num_classes) if cfg["metrics"]["save_per_class_tpr"] else None
+                                   skip_empty_classes=cfg["metrics"]["skip_empty_classes"],
+                                   sample_weight=sample_weight)
+    m.update(group_bacc(lab, pred, groups, sample_weight))
+    tpr = per_class_tpr(lab, pred, groups, num_classes) \
+        if cfg["metrics"]["save_per_class_tpr"] and sample_weight is None else None
     return m, tpr
+
+
+def evaluate(net, loader, cfg, device, predict=None):
+    """Per-image metrics of one split: (metrics, per-class TPR or None)."""
+    return split_metrics(*predict_split(net, loader, cfg, device, predict), cfg)
+
+
+def evaluate_epoch(net, loaders, cfg, device, predict=None):
+    """{split: (metrics, tpr)} for every eval split, plus "val_lesion" (lesion-weighted val,
+    from the same val predictions) on the conditions in LESION_VAL."""
+    res = {}
+    for s in eval_splits(cfg):
+        pred, lab, groups = predict_split(net, loaders[s], cfg, device, predict)
+        res[s] = split_metrics(pred, lab, groups, cfg)
+        if s == "val" and select_split(cfg) == "val_lesion":
+            df = loaders[s].dataset.df            # eval loader: no shuffle, so df row order
+            if len(df) != len(pred):
+                raise RuntimeError(f"val has {len(df)} rows but {len(pred)} predictions")
+            res["val_lesion"] = split_metrics(pred, lab, groups, cfg, sample_weight=lesion_weights(df))
+    return res
 
 
 def run_meta(cfg, **extra):

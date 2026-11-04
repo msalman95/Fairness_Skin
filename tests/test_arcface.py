@@ -500,7 +500,14 @@ def test_otcfa_train_and_test_run(tmp_path, monkeypatch):
     data = [{"image": torch.randn(3, 64, 64), "class_id": i % NUM_CLASSES, "sex_binary": i % 2,
              "age_binary": (i // 3) % 2} for i in range(48)]
     loader = lambda: torch.utils.data.DataLoader(data, batch_size=16)
-    fake = {"train": loader(), "train_eval": loader(), "val": loader(), "hold_out_test_set": loader(),
+
+    class ValData(list):                  # lesion8020 val: train.py reads its df (lesion_id)
+        df = pd.DataFrame({"lesion_id": [f"L{i % 24}" for i in range(48)],   # i, i+24: same
+                           "class_id": [r["class_id"] for r in data],          # class, sex, age
+                           "sex_binary": [r["sex_binary"] for r in data],
+                           "age_binary": [r["age_binary"] for r in data]})
+    val = torch.utils.data.DataLoader(ValData(data), batch_size=16)
+    fake = {"train": loader(), "train_eval": loader(), "val": val, "hold_out_test_set": loader(),
             "train_df": pd.DataFrame({"class_id": [r["class_id"] for r in data]})}
     monkeypatch.setattr(E, "build_loaders", lambda c, train_eval=False: fake)
     monkeypatch.setattr(C, "from_args", lambda args: copy.deepcopy(cfg))
@@ -511,6 +518,7 @@ def test_otcfa_train_and_test_run(tmp_path, monkeypatch):
         log = [yaml.safe_load(line) for line in f]
     assert log[0]["train/cf"] == 0 and all(r["train/cf"] > 0 for r in log[1:])
     assert all(r["otcfa_cov"] == "diag" for r in log)
+    assert "val/Accuracy" in log[0] and "val_lesion/Accuracy" in log[0]   # lesion8020: both
     assert os.path.exists(os.path.join(out, "otcfa_stats_seed42.pt"))
     for name in E.select_keys(cfg):
         assert os.path.exists(os.path.join(out, f"{name}_seed42.pth"))
