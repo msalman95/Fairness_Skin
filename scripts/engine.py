@@ -72,11 +72,10 @@ def build_model(cfg, pretrained=None):
     if cfg["method"] == "FairMoE":                # one expert per group of fairmoe.attr
         return build_fairmoe(m["arch"], cfg["data"]["num_classes"],
                              n_experts=len(DEMO_PRESETS[cfg["fairmoe"]["attr"]]), pretrained=pretrained)
-    if cfg["method"] in ("ArcFace", "OTCFA"):     # OTCFA: same model, no sub-centers
+    if cfg["method"] in ("ArcFace", "OTCFA"):     # OTCFA: same model
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
-                             s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained,
-                             subcenters=a.get("subcenters", 1))
+                             s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained)
     return build_backbone(m["arch"], cfg["data"]["num_classes"], pretrained=pretrained)
 
 
@@ -187,15 +186,12 @@ def evaluate_epoch(net, loaders, cfg, device, predict=None):
 
 def run_meta(cfg, **extra):
     """Fields of each log row. GIM and SCP rows also have stage1_ckpt; SCP rows with an
-    epoch also have the pruning round of that epoch (1, 2, ...). Sub-center ArcFace rows
-    (arcface.subcenters > 1) also have subcenters. OT-CFA rows also have the otcfa settings
+    epoch also have the pruning round of that epoch (1, 2, ...). OT-CFA rows also have the otcfa settings
     (otcfa_attrs, otcfa_lam, ...)."""
     d = cfg["data"]
     if cfg["method"] == "OTCFA":
         o = cfg["otcfa"]
         extra = {**{f"otcfa_{k}": ("+".join(v) if k == "attrs" else v) for k, v in o.items()}, **extra}
-    if C.subcenters(cfg) > 1:
-        extra = {"subcenters": C.subcenters(cfg), **extra}
     if cfg["method"] in C.STAGE1_SECTION:
         extra = {"stage1_ckpt": cfg[C.STAGE1_SECTION[cfg["method"]]]["stage1_ckpt"], **extra}
     if cfg["method"] == "SCP" and "epoch" in extra:
