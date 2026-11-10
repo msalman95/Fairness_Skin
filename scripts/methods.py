@@ -17,7 +17,11 @@ epochs) does that in start_epoch(), which train.py calls before each epoch; when
 returns True, train.py makes a new optimizer (and scheduler). OT-CFA also uses
 start_epoch, to compute its maps (the model does not change: it returns False).
 FairMoE routes each image by its group label in training and at test time.
+ACT (adversarial cell transport) adds a robust loss on whole (class, group) cells moved by their
+worst-case shift; it needs no extra data pass (its cell statistics come from the train batches).
+CellMargin (baseline for ACT) gives each (class, group) cell its own ArcFace margin.
 """
+import json
 import math
 import os
 
@@ -604,6 +608,240 @@ class OTCFA(ArcFace):
         return real + self.cfg["otcfa"]["lam"] * cf, {"real": real.detach(), "cf": cf.detach()}
 
 
+# ---------------- ACT: adversarial cell transport ----------------
+# Worst-case shift of each (class, group) cell, shared by all its rows in the batch, on h (the
+# ArcHead output before the L2 norm). One normalized gradient step through the head only:
+#     delta_k = rho * spread_k * grad_k / |grad_k|
+#     adv:        grad_k = d/d(shift) of the cell's mean margin CE
+#     competitor: grad_k = d/d(shift) of the cell's mean softplus(l_j - l_y), j a random other class (control)
+#     random:     a Gaussian direction (control)
+# spread_k: sqrt of the total variance of the cell's h, pooled over the train batches of the previous
+# epoch (deviations from each batch's own cell mean, n_b - 1 degrees of freedom), so it is unbiased
+# for small cells and the drift of the model between batches does not enter it.
+# Robust loss: the same criterion (margin logits, CB weights) on normalize(h + delta_cell).
+# weights: none -> plain mean over the rows; dro -> inside each class, the groups are weighted by
+# q; the total weight of each class stays its share of the rows. q is updated once per epoch from
+# the mean plain-CE robust loss of each cell over the epoch: q_k *= exp(eta * loss_k), then
+# normalized inside each class (so every cell is updated, whether or not it is in a given batch).
+# The first ACT epoch has q = 1/G (no losses yet); with warmup 0 the first epoch has no spread, so
+# no robust loss. Inspired by Wasserstein DRO restricted to translations of a cell (Sinha et al.
+# 2018) and by GroupDRO (Sagawa et al. 2020); one step, so no robustness certificate is claimed.
+
+ACT_DIRECTION_MODES = ("adv", "competitor", "random")
+
+
+def cell_index(y, g, num_groups):
+    """Cell id y * G + g of each row with a known group (g >= 0), else -1."""
+    return torch.where(g >= 0, y * num_groups + g, torch.full_like(y, -1))
+
+
+def cell_directions(net, h, y, pos, num_cells, mode, generator=None, num_classes=None):
+    """Unit direction (num_cells, d) of one shift per cell. pos: cell position of each row.
+    h is detached, so no gradient reaches the model. competitor needs num_classes and generator."""
+    d = h.shape[1]
+    if mode == "random":
+        return F.normalize(torch.randn(num_cells, d, generator=generator).to(h.device), dim=1)
+    delta = torch.zeros(num_cells, d, device=h.device, dtype=h.dtype, requires_grad=True)
+    logits = net.arcface(F.normalize(h.detach() + delta[pos], p=2, dim=1), y).float()
+    if mode == "adv":
+        per = F.cross_entropy(logits, y, reduction="none")
+    else:                                                         # competitor: one random other class per cell
+        cell_y = torch.zeros(num_cells, dtype=torch.long, device=h.device).index_put_((pos,), y)
+        off = torch.randint(1, num_classes, (num_cells,), generator=generator).to(h.device)
+        j = ((cell_y + off) % num_classes)[pos]
+        per = F.softplus(logits.gather(1, j[:, None])[:, 0] - logits.gather(1, y[:, None])[:, 0])
+    count = torch.bincount(pos, minlength=num_cells).to(per.dtype)
+    (grad,) = torch.autograd.grad((per / count[pos]).sum(), delta)
+    return F.normalize(grad, dim=1)
+
+
+def per_sample_loss(criterion, logits, y):
+    """The criterion per row (CB: class weight * CE; ce: CE); its mean is criterion(logits, y)."""
+    ce = F.cross_entropy(logits, y, reduction="none")
+    w = getattr(criterion, "class_weights", None)
+    return ce if w is None else w[y] * ce
+
+
+def dro_reduce(per, pos, cells, q, num_groups):
+    """Robust loss with group weights q inside each class.
+    per: loss of each row; pos: cell position of each row in `cells` (sorted cell ids); q: (C*G,) weights.
+    Each class keeps its share of the rows; inside it, cell k gets q_k / (sum of q over the class's cells
+    in the batch). With q proportional to the cell counts this is per.mean()."""
+    K = len(cells)
+    n_k = torch.bincount(pos, minlength=K).to(per.dtype)
+    l_k = torch.zeros(K, dtype=per.dtype, device=per.device).index_add_(0, pos, per) / n_k
+    cls_id = torch.unique(cells // num_groups, return_inverse=True)[1]
+    q_k = q[cells].to(per.dtype)
+    qhat = q_k / torch.zeros_like(q_k).index_add_(0, cls_id, q_k)[cls_id]
+    n_c = torch.zeros_like(n_k).index_add_(0, cls_id, n_k)[cls_id]
+    return (n_c * qhat * l_k).sum() / n_k.sum()
+
+
+class ACT(ArcFace):
+    """ArcFace + loss.name, plus act.lam * the same loss on whole (class, group) cells of the batch
+    moved by one shift each (act.direction: adv = worst case; competitor, random = controls), of size
+    act.rho * spread of the cell. Groups = joint value of act.attrs. act.weights: dro (groups weighted
+    inside each class toward the higher robust loss, step act.eta per epoch; eta 0 = equal group
+    weights) or none. From epoch act.warmup on. act.lam 0 or act.rho 0 -> exactly ArcFace + CB.
+    No group at test time: predict is ArcFace's. Writes act_state_seed<seed>.txt (q and spread per epoch)."""
+
+    def __init__(self, cfg, device, train_df=None):
+        super().__init__(cfg, device, train_df)
+        a = cfg["act"]
+        demos = demos_for_dataset(cfg["data"]["dataset"])
+        self.cols = [demos[x] for x in a["attrs"]]
+        self.sizes = [len(DEMO_PRESETS[x]) for x in a["attrs"]]
+        self.G, self.C = math.prod(self.sizes), cfg["data"]["num_classes"]
+        n_cells = self.C * self.G
+        self.spread = torch.zeros(n_cells, device=device)
+        self.seen = torch.zeros(n_cells, dtype=torch.bool, device=device)
+        self.q = torch.full((n_cells,), 1.0 / self.G, device=device)       # group weights inside each class
+        self._ss = torch.zeros(n_cells, dtype=torch.float64, device=device)  # pooled within-batch sum of squares
+        self._dof = torch.zeros(n_cells, dtype=torch.float64, device=device)
+        self._loss_sum = torch.zeros(n_cells, dtype=torch.float64, device=device)
+        self._loss_n = torch.zeros(n_cells, dtype=torch.float64, device=device)
+        self.gen = torch.Generator().manual_seed(cfg["seed"] * 1000 + 7)    # controls: own RNG
+        self.epoch, self._rob = 0, None
+
+    def on(self):
+        a = self.cfg["act"]
+        return a["lam"] > 0 and a["rho"] > 0
+
+    def active(self):
+        return self.on() and self.epoch >= self.cfg["act"]["warmup"] and bool(self.seen.any())
+
+    def describe(self):
+        a = self.cfg["act"]
+        return (f" | ACT on {'x'.join(a['attrs'])} ({self.G} groups), {a['direction']} shift, rho {a['rho']}, "
+                f"lam {a['lam']}, weights {a['weights']} (eta {a['eta']} per epoch), from epoch {a['warmup']}")
+
+    def start_epoch(self, net, loaders, out, epoch):
+        self.epoch = epoch
+        if not self.on():
+            return False
+        ok = self._dof > 0                                            # spread from the last epoch's batches
+        self.spread[ok] = (self._ss[ok] / self._dof[ok]).sqrt().to(self.spread.dtype)
+        self.seen |= ok
+        a = self.cfg["act"]
+        if a["weights"] == "dro" and a["eta"] > 0:
+            m = self._loss_n > 0
+            self.q[m] *= torch.exp(a["eta"] * self._loss_sum[m] / self._loss_n[m]).to(self.q.dtype)
+            qv = self.q.view(self.C, self.G)
+            qv /= qv.sum(1, keepdim=True)
+        for t in (self._ss, self._dof, self._loss_sum, self._loss_n):
+            t.zero_()
+        if out is not None and epoch >= a["warmup"]:
+            with open(os.path.join(out, f"act_state_seed{self.cfg['seed']}.txt"), "a") as f:
+                f.write(json.dumps({"epoch": epoch, "q": [round(v, 5) for v in self.q.tolist()],
+                                    "spread": [round(v, 4) for v in self.spread.tolist()]}) + "\n")
+            q = self.q.view(self.C, self.G).cpu()
+            print(f"ACT (epoch {epoch}): q per class " + " ".join("/".join(f"{v:.2f}" for v in r) for r in q.tolist()))
+        return False
+
+    @torch.no_grad()
+    def _collect_spread(self, h, cid):
+        h = h.detach().double()
+        for k in torch.unique(cid[cid >= 0]).tolist():
+            hk = h[cid == k]
+            if len(hk) < 2:
+                continue
+            self._ss[k] += ((hk - hk.mean(0)) ** 2).sum()
+            self._dof[k] += len(hk) - 1
+
+    def train_logits(self, net, batch):
+        y = batch["class_id"].to(self.device)
+        self._rob = None
+        if not self.on():
+            return net(batch["image"].to(self.device), y)
+        with PreNorm(net) as store:
+            logits = net(batch["image"].to(self.device), y)
+        h = store["h"]
+        cid = cell_index(y, group_ids(batch, self.cols, self.sizes).to(self.device), self.G)
+        self._collect_spread(h, cid)
+        if not self.active():
+            return logits
+        rows = torch.nonzero((cid >= 0) & self.seen[cid.clamp(min=0)]).squeeze(1)
+        if rows.numel() == 0:
+            return logits
+        cells, pos = torch.unique(cid[rows], return_inverse=True)
+        a = self.cfg["act"]
+        dirs = cell_directions(net, h[rows], y[rows], pos, len(cells), a["direction"], self.gen, self.C)
+        shift = (a["rho"] * self.spread[cells])[:, None].to(h.dtype) * dirs.to(h.dtype)
+        rob = net.arcface(F.normalize(h[rows] + shift[pos], p=2, dim=1), y[rows])
+        self._rob = (rob, y[rows], pos, cells)
+        return logits
+
+    def loss(self, logits, batch):
+        real = self.criterion(logits, batch["class_id"].to(self.device))
+        if self._rob is None:
+            return real, {"real": real.detach(), "robust": torch.zeros((), device=real.device)}
+        rob, ry, pos, cells = self._rob
+        per = per_sample_loss(self.criterion, rob, ry)
+        if self.cfg["act"]["weights"] == "dro":
+            robust = dro_reduce(per, pos, cells, self.q, self.G)
+            with torch.no_grad():                                     # plain CE for the epoch-level q update
+                ce = F.cross_entropy(rob.detach().float(), ry, reduction="none").double()
+                self._loss_sum.index_add_(0, cells[pos], ce)
+                self._loss_n.index_add_(0, cells[pos], torch.ones_like(ce))
+        else:
+            robust = per.mean()
+        return real + self.cfg["act"]["lam"] * robust, {"real": real.detach(), "robust": robust.detach()}
+
+
+# ---------------- CellMargin: per-(class, group) ArcFace margins (baseline for ACT) ----------------
+# LDAM-style margins per cell (Cao et al. 2019; group-sensitive version: Kini et al. 2021):
+#     m_k = cellmargin.m_max * (n_min / n_k) ** (1/4),  n_k = train images of cell k, n_min = smallest cell
+# inside the angle: s * cos(theta + m_k) for the true class. Rows with an unknown group get arcface.m.
+
+def cell_margins(n, m_max):
+    """m_k = m_max * (n_min / n_k) ** (1/4), n_min = the smallest NON-EMPTY cell. An empty cell (no
+    train image, so never used in training) gets m_max. An empty cell must not set n_min: with
+    n_min = 1 every other margin would be close to 0."""
+    n = torch.as_tensor(n, dtype=torch.float)
+    if not (n > 0).any():
+        raise ValueError("cellmargin: no train image has a known group")
+    n_min = n[n > 0].min()
+    return m_max * (n_min / torch.where(n > 0, n, n_min)) ** 0.25
+
+
+class CellMargin(ArcFace):
+    """ArcFace + loss.name with one additive angular margin per (class, group) cell of cellmargin.attrs,
+    from the train counts. No group at test time: predict is ArcFace's (no margin)."""
+
+    def __init__(self, cfg, device, train_df=None):
+        super().__init__(cfg, device, train_df)
+        c = cfg["cellmargin"]
+        demos = demos_for_dataset(cfg["data"]["dataset"])
+        self.cols = [demos[x] for x in c["attrs"]]
+        self.sizes = [len(DEMO_PRESETS[x]) for x in c["attrs"]]
+        self.G, self.C = math.prod(self.sizes), cfg["data"]["num_classes"]
+        self.margins = None
+        if train_df is not None:
+            g = group_ids({col: torch.tensor(train_df[col].fillna(-1).to_numpy()).long() for col in self.cols},
+                          self.cols, self.sizes)
+            y = torch.tensor(train_df.class_id.to_numpy()).long()
+            n = torch.zeros(self.C * self.G).index_add_(0, cell_index(y, g, self.G)[g >= 0], torch.ones(int((g >= 0).sum())))
+            self.margins = cell_margins(n, c["m_max"]).to(device)
+            empty = (n == 0).nonzero().squeeze(1).tolist()
+            if empty:
+                print(f"cell margins: cells {empty} (class * {self.G} + group) have no train image; "
+                      "n_min is the smallest non-empty cell")
+            print("cell margins (class x group): "
+                  + " ".join("/".join(f"{v:.3f}" for v in r) for r in self.margins.view(self.C, self.G).tolist()))
+
+    def describe(self):
+        c = self.cfg["cellmargin"]
+        return f" | cell margins on {'x'.join(c['attrs'])} ({self.G} groups), m_max {c['m_max']}"
+
+    def train_logits(self, net, batch):
+        y = batch["class_id"].to(self.device)
+        cid = cell_index(y, group_ids(batch, self.cols, self.sizes).to(self.device), self.G)
+        arc = net.arcface
+        cos = arc.cosine(net.embed(batch["image"].to(self.device)))
+        m = torch.where(cid >= 0, self.margins[cid.clamp(min=0)], torch.full_like(cos[:, 0], arc.m))
+        margin = torch.zeros_like(cos).scatter_(1, y[:, None], m[:, None].to(cos.dtype))
+        return (cos.acos() + margin).clamp(arc.eps, math.pi - arc.eps).cos() * arc.s
+
 # ---------------- FairMoE ----------------
 # Paper: Xu et al., "Incorporating Rather Than Eliminating: Achieving Fairness for Skin
 # Disease Diagnosis Through Group-Specific Experts", MICCAI 2025 (arXiv 2506.17787).
@@ -639,7 +877,7 @@ class FairMoE(Method):
 
 
 METHODS = {"Vanilla": Method, "ArcFace": ArcFace, "FairAdaBN": FairAdaBN, "GIM": GIM, "SCP": SCP,
-           "OTCFA": OTCFA, "FairMoE": FairMoE}
+           "OTCFA": OTCFA, "FairMoE": FairMoE, "ACT": ACT, "CellMargin": CellMargin}
 
 
 def get_method(cfg, device, train_df=None):
