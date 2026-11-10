@@ -117,6 +117,35 @@ def compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes, z
         out['n_fair_classes'] = int(keep.sum())
     return out
 
+def eqopp1_min_n(label_list, y_pred_list, group_list, num_classes, min_n=30, sample_weight=None,
+                 zero_division=0):
+    """EqOpp1_abs over the classes with at least min_n true samples in BOTH groups (0 and 1):
+    mean over those classes of |TPR_group0 - TPR_group1|. The other classes are left out.
+
+    The count of a (class, group) cell is the sum of its sample weights: with the lesion weights
+    (1 / images of the lesion, engine.lesion_weights) that is the number of lesions; without
+    weights it is the number of images. Rows with a group other than 0 or 1 (e.g. -1) are not used.
+    Returns {"EqOpp1_abs_min<min_n>": value (nan if no class is kept), "n_classes": int,
+             "classes": list of the kept class ids}.
+    Primary metric of the ACT go/no-go (fixed before the runs, 2026-11-10)."""
+    label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list); group_list = np.asarray(group_list)
+    w = np.ones(len(label_list)) if sample_weight is None else np.asarray(sample_weight, float)
+    _check_num_classes(label_list, y_pred_list, num_classes)
+    key = f"EqOpp1_abs_min{min_n:g}"
+    tpr, pos = [], []
+    for gv in (0, 1):
+        m = group_list == gv
+        if not m.any():                                        # empty group: no class can be kept
+            tpr.append(np.zeros(num_classes)); pos.append(np.zeros(num_classes)); continue
+        tn, fn, tp, fp = get_cm_values(label_list[m], y_pred_list[m], num_classes, w[m])
+        tpr.append(_prf_divide(tp, tp + fn, zero_division)); pos.append(tp + fn)
+    keep = (pos[0] >= min_n - 1e-9) & (pos[1] >= min_n - 1e-9)    # tolerance: sums of 1/n weights
+    if not keep.any():
+        return {key: float("nan"), "n_classes": 0, "classes": []}
+    gap = np.abs(tpr[0] - tpr[1])[keep]
+    return {key: _round4(np.average(gap)), "n_classes": int(keep.sum()),
+            "classes": np.flatnonzero(keep).tolist()}
+
 # ---------------- per-group accuracy/precision/recall/f1 (generalized) ----------------
 def cal_group_metrics(label_list, y_pred_list, group_list, demo_name="skin_color", group_names=None,
                       sample_weight=None):

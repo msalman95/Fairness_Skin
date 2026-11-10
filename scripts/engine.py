@@ -72,7 +72,7 @@ def build_model(cfg, pretrained=None):
     if cfg["method"] == "FairMoE":                # one expert per group of fairmoe.attr
         return build_fairmoe(m["arch"], cfg["data"]["num_classes"],
                              n_experts=len(DEMO_PRESETS[cfg["fairmoe"]["attr"]]), pretrained=pretrained)
-    if cfg["method"] in ("ArcFace", "OTCFA"):     # OTCFA: same model
+    if cfg["method"] in ("ArcFace", "OTCFA", "ACT", "CellMargin"):   # same model
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
                              s=a["s"], m=a["m"], dropout=a["dropout"], pretrained=pretrained)

@@ -39,7 +39,16 @@ METHOD_SCHEMA = {
               "otcfa": {"attrs": None, "lam": None, "kappa": None, "eps": None, "cov": None,
                         "min_cell": None, "null_map": None, "warmup": None}},
     "FairMoE": {"fairmoe": {"attr": None, "mi_weight": None}},
+    # ArcFace head, plus the ACT term (adversarial cell transport, ACT section of scripts/methods.py).
+    "ACT": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
+            "act": {"attrs": None, "lam": None, "rho": None, "direction": None, "weights": None,
+                    "eta": None, "warmup": None}},
+    # ArcFace head with one margin per (class, group) cell (baseline for ACT).
+    "CellMargin": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
+                   "cellmargin": {"attrs": None, "m_max": None}},
 }
+ACT_DIRECTIONS = ("adv", "competitor", "random")
+ACT_WEIGHTS = ("dro", "none")
 OTCFA_COV = ("full", "diag", "mean")
 # Methods that start from a trained run (stage 1) -> their config section.
 STAGE1_SECTION = {"GIM": "gim", "SCP": "scp"}
@@ -155,7 +164,7 @@ def validate(cfg):
         if cfg["model"]["pretrained"] is not False:
             raise ValueError(f"{cfg['method']} starts from the {sec}.stage1 checkpoint: "
                              "set model.pretrained: false")
-    if cfg["method"] in ("ArcFace", "OTCFA"):
+    if cfg["method"] in ("ArcFace", "OTCFA", "ACT", "CellMargin"):
         a = cfg["arcface"]
         a["s"], a["m"], a["dropout"] = float(a["s"]), float(a["m"]), float(a["dropout"])
         if not 0.0 <= a["dropout"] < 1.0:
@@ -178,6 +187,31 @@ def validate(cfg):
             raise ValueError(f"otcfa.null_map must be true or false, got {o['null_map']!r}")
         if not isinstance(o["warmup"], int) or isinstance(o["warmup"], bool) or not 0 <= o["warmup"] < cfg["train"]["epochs"]:
             raise ValueError(f"otcfa.warmup must be an integer in [0, train.epochs), got {o['warmup']!r}")
+    for method, sec in (("ACT", "act"), ("CellMargin", "cellmargin")):
+        if cfg["method"] != method:
+            continue
+        attrs = cfg[sec]["attrs"]
+        if not isinstance(attrs, list) or not attrs or len(set(attrs)) != len(attrs):
+            raise ValueError(f"{sec}.attrs must be a non-empty list of different axes, got {attrs!r}")
+        for attr in attrs:
+            if attr not in demos:
+                raise ValueError(f"{sec}.attrs: '{attr}' not in {list(demos)}")
+    if cfg["method"] == "ACT":
+        a = cfg["act"]
+        a["lam"], a["rho"], a["eta"] = float(a["lam"]), float(a["rho"]), float(a["eta"])
+        if a["lam"] < 0 or a["rho"] < 0 or a["eta"] < 0:
+            raise ValueError(f"act: need lam >= 0, rho >= 0, eta >= 0, got {a['lam']}, {a['rho']}, {a['eta']}")
+        if a["direction"] not in ACT_DIRECTIONS:
+            raise ValueError(f"act.direction must be one of {ACT_DIRECTIONS}, got {a['direction']!r}")
+        if a["weights"] not in ACT_WEIGHTS:
+            raise ValueError(f"act.weights must be one of {ACT_WEIGHTS}, got {a['weights']!r}")
+        if not isinstance(a["warmup"], int) or isinstance(a["warmup"], bool) or not 0 <= a["warmup"] < cfg["train"]["epochs"]:
+            raise ValueError(f"act.warmup must be an integer in [0, train.epochs), got {a['warmup']!r}")
+    if cfg["method"] == "CellMargin":
+        c = cfg["cellmargin"]
+        c["m_max"] = float(c["m_max"])
+        if not 0 <= c["m_max"] < 1.5:
+            raise ValueError(f"cellmargin.m_max must be in [0, 1.5) radians, got {c['m_max']}")
     if cfg["method"] == "FairMoE":
         f = cfg["fairmoe"]
         if f["attr"] not in demos:
@@ -208,14 +242,27 @@ def load_config(path, overrides=()):
 def out_dir(cfg):
     """<output_root>/<dataset>/<split>/<name>/; GIM and SCP add stage1_<stage1_ckpt>/, so
     runs from different stage 1 checkpoints do not overwrite each other. OT-CFA adds otcfa_tag(cfg)/
-    (a --set sweep of the otcfa settings, or the null control, gets its own folder)."""
+    (a --set sweep of the otcfa settings, or the null control, gets its own folder); ACT adds act_tag(cfg)/,
+    CellMargin <attrs>_mmax<m_max>/."""
     d = cfg["data"]
     path = os.path.join(cfg["output_root"], d["dataset"], d["split"], cfg["name"])
     if cfg["method"] in STAGE1_SECTION:
         path = os.path.join(path, f"stage1_{cfg[STAGE1_SECTION[cfg['method']]]['stage1_ckpt']}")
     if cfg["method"] == "OTCFA":
         path = os.path.join(path, otcfa_tag(cfg))
+    if cfg["method"] == "ACT":
+        path = os.path.join(path, act_tag(cfg))
+    if cfg["method"] == "CellMargin":
+        c = cfg["cellmargin"]
+        path = os.path.join(path, f"{'+'.join(c['attrs'])}_mmax{c['m_max']:g}")
     return path
+
+
+def act_tag(cfg):
+    """All act settings in one folder name, e.g. age_adv_dro_rho0.25_lam1_eta0.5_w5."""
+    a = cfg["act"]
+    return (f"{'+'.join(a['attrs'])}_{a['direction']}_{a['weights']}_rho{a['rho']:g}_lam{a['lam']:g}"
+            f"_eta{a['eta']:g}_w{a['warmup']}")
 
 
 def otcfa_tag(cfg):
