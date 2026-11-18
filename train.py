@@ -18,6 +18,13 @@ stopping criterion (scripts/engine.py select_keys): best_acc, best_bacc and best
 in `select` (best val BAcc of the given group). The first epoch wins ties. The last
 epoch is saved as last. Files are <name>_seed<seed>.pth. The log has train/loss, and
 the extra loss terms of the method (FairAdaBN: train/ce and train/spd).
+A method with a second, averaged predictor (OT-CFA shared / pooled options: method.has_avg) is
+evaluated twice each epoch; the averaged metrics are logged as <split>_avg/..., with flip_rate
+(share of images whose prediction differs from the plain one), and best_bacc_avg is selected on
+<select split>_avg/Balanced_accuracy. On lesion8020 the same checkpoints are also selected on
+plain (per-image) val, with the suffix _val (best_bacc_val, ..., best_bacc_avg_val; E.ckpt_sets).
+method.end_epoch runs after the training steps, before the
+evaluation; method.ckpt_extra() is saved in every checkpoint.
 Outputs go to <output_root>/<dataset>/<split>/<name>/, with the resolved config.
 """
 import os
@@ -69,19 +76,37 @@ def save_ckpt(net, path, cfg, epoch, **extra):
     torch.save({"model": net.state_dict(), "epoch": epoch, "config": cfg, **extra}, path)
 
 
-def save_best(net, val_metrics, best, out, cfg, epoch):
+def save_best(net, val_metrics, best, out, cfg, epoch, keys=None, split=None, extra=None):
     """Save each best_* checkpoint whose val metric beats its best so far. val_metrics are
     the metrics of E.select_split(cfg): val, or val_lesion (lesion-weighted) on lesion8020.
-    best: checkpoint name -> (val value, epoch), updated in place. Returns the log tag."""
+    best: checkpoint name -> (val value, epoch), updated in place. Returns the log tag.
+    keys: checkpoint name -> metric key (default E.select_keys(cfg)); split: the name of the
+    split of val_metrics in the log (default E.select_split(cfg)); extra: method state saved with it."""
+    keys, split = keys or E.select_keys(cfg), split or E.select_split(cfg)
     improved = []
-    for name, k in E.select_keys(cfg).items():
+    for name, k in keys.items():
         v = val_metrics[k]
         if not np.isnan(v) and v > best[name][0]:
             best[name] = (v, epoch)
             save_ckpt(net, os.path.join(out, f"{name}_seed{cfg['seed']}.pth"), cfg, epoch,
-                      select_key=f"{E.select_split(cfg)}/{k}", select_value=float(v))
+                      select_key=f"{split}/{k}", select_value=float(v), **(extra or {}))
             improved.append(name[len("best_"):])
     return f"  <- best {','.join(improved)}" if improved else ""
+
+
+def evaluate_avg(net, loaders, cfg, device, method, res, preds):
+    """Metrics of the averaged predictor, as {<split>_avg: (metrics, tpr)}, with the share of images whose
+    prediction differs from the plain predictor (flip_rate). Before method.avg_ready(): NaN metrics."""
+    if not method.avg_ready():
+        return {f"{s}_avg": ({k: float("nan") for k in m} | {"flip_rate": float("nan")}, None)
+                for s, (m, _) in res.items()}
+    preds_avg = {}
+    avg = E.evaluate_epoch(net, loaders, cfg, device, predict=method.predict_avg, preds=preds_avg)
+    out = {}
+    for s, (m, tpr) in avg.items():
+        base = "val" if s == "val_lesion" else s
+        out[f"{s}_avg"] = ({**m, "flip_rate": float(np.mean(preds[base] != preds_avg[base]))}, tpr)
+    return out
 
 
 def summary(best, cfg):
@@ -114,7 +139,9 @@ def main():
     optimizer = build_optimizer(cfg, net)
     scheduler = build_scheduler(cfg, optimizer)
 
-    best = {n: (-1.0, -1) for n in E.select_keys(cfg)}   # ckpt name -> (best val value, epoch)
+    sets = E.ckpt_sets(cfg, method.has_avg)             # [(log split, {ckpt name: metric key})]
+    bests = [{n: (-1.0, -1) for n in keys} for _, keys in sets]   # ckpt name -> (best val value, epoch)
+    best = bests[0]
     for epoch in range(cfg["train"]["epochs"]):
         if method.start_epoch(net, loaders, out, epoch):     # the model changed (SCP pruning)
             optimizer = build_optimizer(cfg, net)
@@ -123,7 +150,11 @@ def main():
         tr = train_one_epoch(net, loaders["train"], optimizer, method, epoch, device)
         if scheduler is not None:
             scheduler.step()
-        res = E.evaluate_epoch(net, loaders, cfg, device, predict=method.predict)
+        method.end_epoch(net, loaders, out, epoch)           # OT-CFA shared / pooled: fit its statistics
+        preds = {}
+        res = E.evaluate_epoch(net, loaders, cfg, device, predict=method.predict, preds=preds)
+        if method.has_avg:                                    # averaged predictor, logged as <split>_avg
+            res.update(evaluate_avg(net, loaders, cfg, device, method, res, preds))
 
         combined = {f"train/{k}": v for k, v in tr.items()}
         for s, (m, _) in res.items():
@@ -133,15 +164,21 @@ def main():
         if cfg["metrics"]["save_per_class_tpr"]:
             save_per_class_tpr({s: tpr for s, (_, tpr) in res.items() if tpr is not None}, tpr_path, **meta)
 
-        save_ckpt(net, os.path.join(out, f"last_seed{seed}.pth"), cfg, epoch)
+        extra = method.ckpt_extra()
+        save_ckpt(net, os.path.join(out, f"last_seed{seed}.pth"), cfg, epoch, **extra)
         sel = E.select_split(cfg)
-        tag = save_best(net, res[sel][0], best, out, cfg, epoch)
+        tag = ""
+        for i, ((split, keys), b) in enumerate(zip(sets, bests)):
+            t = save_best(net, res[split][0], b, out, cfg, epoch, keys=keys, split=split, extra=extra)
+            tag += t.replace("best", f"best ({split})", 1) if i else t
         head = f"epoch {epoch:3d} | " + " ".join(f"{k} {v:.4f}" for k, v in tr.items()) + " "
         order = [sel] + [s for s in res if s != sel]
         for i, s in enumerate(order):
             print(f"{head if i == 0 else '':{len(head)}}| {s:<17} {E.fmt(res[s][0], cfg)}{tag if i == 0 else ''}")
 
-    print(f"done (seed {seed}). best val {summary(best, cfg)}; weights + log in '{out}'")
+    more = "".join(f"; on {split}: " + "; ".join(f"{n} {v:.4f} at epoch {e}" for n, (v, e) in b.items())
+                   for (split, _), b in zip(sets[1:], bests[1:]))
+    print(f"done (seed {seed}). best val {summary(best, cfg)}{more}; weights + log in '{out}'")
 
 
 if __name__ == "__main__":

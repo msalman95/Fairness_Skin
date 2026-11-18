@@ -41,7 +41,7 @@ def fake_loader(n_batches=2, bs=6, seed=0):
 def test_config_is_classsampler_baseline_plus_arcface(path):
     """Only name, method and the arcface section differ from the class-sampler baseline."""
     cfg = C.load_config(f"configs/isic2019/{path}.yaml")
-    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 128, "dropout": 0.2}
+    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 256, "dropout": 0.2}
     base = raw(path.replace("arcface", "baseline_classsampler"))
     ours = raw(path)
     assert ours.pop("arcface") and ours.pop("name") == path and ours.pop("method") == "ArcFace"
@@ -74,7 +74,7 @@ def test_build_model_dispatch(arch):
     cfg = C.load_config("configs/isic2019/arcface_paper.yaml", [f"model.arch={arch}"])
     net = E.build_model(cfg, pretrained=False)
     assert isinstance(net, ArcFaceModel)
-    assert net.arcface.s == 4.0 and net.arcface.m == 0.1 and net.arcface.kernel.shape == (128, NUM_CLASSES)
+    assert net.arcface.s == 4.0 and net.arcface.m == 0.1 and net.arcface.kernel.shape == (256, NUM_CLASSES)
     assert not isinstance(E.build_model(C.load_config("configs/isic2019/baseline_paper.yaml"),
                                         pretrained=False), ArcFaceModel)
 
@@ -310,7 +310,7 @@ def ot_step(net, method, loaders, tmp_path):
 def test_otcfa_build_model_is_arcface():
     cfg = ot_cfg()
     net = E.build_model(cfg, pretrained=False)
-    assert isinstance(net, ArcFaceModel) and net.arcface.kernel.shape == (128, 8)
+    assert isinstance(net, ArcFaceModel) and net.arcface.kernel.shape == (256, 8)
     assert get_method(cfg, "cpu").needs_train_eval
 
 

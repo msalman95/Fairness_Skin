@@ -69,6 +69,18 @@ class Method:
         train.py makes a new optimizer and scheduler."""
         return False
 
+    has_avg = False            # True: the method also has a second (averaged) predictor, predict_avg
+
+    def end_epoch(self, net, loaders, out, epoch):
+        """Called by train.py after the training steps of each epoch, before its evaluation."""
+
+    def ckpt_extra(self):
+        """Extra entries saved in every checkpoint (state the predictor needs at test time)."""
+        return {}
+
+    def load_ckpt(self, ck):
+        """Called by test.py after each checkpoint is loaded (ck: the saved dict)."""
+
     def check(self, loaders):
         """Stop before training if the data cannot work with this method."""
 
@@ -542,14 +554,134 @@ def cf_logits(net, h, y, g, mu, A, num_groups, cell_ok=None):
     return net.arcface(F.normalize(hc, p=2, dim=1), y[rows]), y[rows]
 
 
+# ---- Shared / pooled maps (otcfa.cov: shared, pooled_mean, pooled_full, random_shift) ----
+# Statistics from one train pass (eval transform) at the END of each epoch, from epoch warmup - 1 on;
+# they are used by that epoch's evaluation and by the next epoch's training. All cells are used.
+#   w_c[a,b] = n_ca n_cb / (n_ca + n_cb)                       (inverse variance of a mean difference)
+#   t[a->b]  = sum_c w_c (mu_cb - mu_ca) / sum_c w_c           (2 groups; t[b->a] = -t[a->b])
+#            = beta_b - beta_a                                 (3 or more groups: additive fit, transitive)
+#   d_c[a->b] = s_c (mu_cb - mu_ca) + (1 - s_c) t[a->b],  s_c = 2 w_c / (2 w_c + shift_kappa)
+#   Sigma_a[a,b] = sum_c w_c Cov(h | c, a) / sum_c w_c + eps I   (the same class weights for both groups)
+#   A[a->b] = Gaussian OT map Sigma_a[a,b] -> Sigma_b[a,b];  A[b->a] = A[a->b]^-1
+# Shifted feature (training; c = the true class, a = the image's group, b = each other group):
+#   shared: h + t;  pooled_mean: h + d_c;  pooled_full: mu_ca + d_c + A (h - mu_ca);
+#   random_shift (control): h + |t| r, r a random unit vector per pair (r[b,a] = -r[a,b]), drawn once per run.
+# Averaged predictor (evaluation only; needs the group): the mean over b of cos(norm(h + s[a->b]), W),
+# with s = t (shared), |t| r (random_shift), or d_c for each candidate class c (pooled_mean and
+# pooled_full: means only, no covariance map at test time). b = a gives the plain score.
+
+
+def gaussian_ot_map(Sa, Sb):
+    """W2-optimal linear map between N(0, Sa) and N(0, Sb) (batched, symmetric)."""
+    ha, iha = _sym_pow(Sa, 0.5), _sym_pow(Sa, -0.5)
+    A = iha @ _sym_pow(ha @ Sb @ ha, 0.5) @ iha
+    return (A + A.transpose(-1, -2)) / 2
+
+
+def shift_stats(h, y, g, num_classes, num_groups, cov, shift_kappa=None, eps=None):
+    """Statistics of the shared / pooled maps, in float64. Rows with g < 0 are not used; every
+    (class, group) cell must have an image (2 for pooled_full).
+    -> dict n (C, G), mu (C, G, d), w (C, G, G), t (G, G, d); d (C, G, G, d) for the pooled options;
+    A (G, G, d, d) for pooled_full. Index [.., a, b] = from group a to group b."""
+    keep = g >= 0
+    h, y, g = h[keep].double(), y[keep].long(), g[keep].long()
+    C, G, dim = num_classes, num_groups, h.size(1)
+    n = torch.zeros(C, G, dtype=torch.float64, device=h.device)
+    n.index_put_((y, g), torch.ones_like(y, dtype=torch.float64), accumulate=True)
+    need = 2 if cov == "pooled_full" else 1
+    if (n < need).any():
+        bad = [tuple(v) for v in torch.nonzero(n < need).tolist()]
+        raise ValueError(f"OT-CFA {cov}: (class, group) cells {bad} have fewer than {need} train images")
+    sums = torch.zeros(C, G, dim, dtype=torch.float64, device=h.device)
+    sums.index_put_((y, g), h, accumulate=True)
+    mu = sums / n[..., None]
+    w = n[:, :, None] * n[:, None, :] / (n[:, :, None] + n[:, None, :])        # (C, a, b)
+    diff = mu[:, None, :, :] - mu[:, :, None, :]                               # [c, a, b] = mu_cb - mu_ca
+    if G == 2:
+        t = (w[..., None] * diff).sum(0) / w.sum(0)[..., None]
+    else:
+        beta = additive_fit(mu, n)[1]
+        t = beta[None, :, :] - beta[:, None, :]
+    out = {"n": n, "mu": mu, "w": w, "t": t}
+    if cov in ("pooled_mean", "pooled_full"):
+        s = 2 * w / (2 * w + shift_kappa) if shift_kappa > 0 else torch.ones_like(w)
+        d = s[..., None] * diff + (1 - s[..., None]) * t[None]
+        idx = torch.arange(G, device=h.device)
+        d[:, idx, idx] = 0
+        out["d"] = d
+    if cov == "pooled_full":
+        r = h - mu[y, g]
+        cell_cov = torch.zeros(C, G, dim, dim, dtype=torch.float64, device=h.device)
+        for c, k in torch.nonzero(n).tolist():
+            rk = r[(y == c) & (g == k)]
+            cell_cov[c, k] = rk.T @ rk / len(rk)
+        wsum = w.sum(0)[..., None, None]
+        eye = eps * torch.eye(dim, dtype=torch.float64, device=h.device)
+        S_src = torch.einsum("cab,cajk->abjk", w, cell_cov) / wsum + eye
+        S_tgt = torch.einsum("cab,cbjk->abjk", w, cell_cov) / wsum + eye
+        out["A"] = gaussian_ot_map(S_src, S_tgt)
+    return out
+
+
+def random_directions(num_groups, dim, generator):
+    """Random unit vector r[a, b] for each ordered pair, r[b, a] = -r[a, b], r[a, a] = 0."""
+    r = torch.randn(num_groups, num_groups, dim, generator=generator, dtype=torch.float64)
+    r = torch.triu(torch.ones(num_groups, num_groups, dtype=torch.float64), 1)[..., None] * r
+    r = r - r.transpose(0, 1)
+    return F.normalize(r, dim=-1)
+
+
+def shift_transport(h, y, ga, gb, st, cov):
+    """Training shifted feature of each row (class y, from group ga to gb). st: shift_stats (+ r)."""
+    if cov == "shared":
+        return h + st["t"][ga, gb]
+    if cov == "random_shift":
+        return h + st["t"][ga, gb].norm(dim=1, keepdim=True) * st["r"][ga, gb]
+    if cov == "pooled_mean":
+        return h + st["d"][y, ga, gb]
+    m = st["mu"][y, ga]
+    return m + st["d"][y, ga, gb] + torch.einsum("rij,rj->ri", st["A"][ga, gb], h - m)
+
+
+def averaged_cosine(h, g, W, st, cov, num_groups):
+    """Averaged score (cosines) of each row: mean over the groups b of cos(norm(h + s[g->b]), W).
+    W: (d, C) column-normalized kernel. Rows with g < 0 get the plain cosine."""
+    plain = F.normalize(h, dim=1) @ W
+    known = torch.nonzero(g >= 0).squeeze(1)
+    if known.numel() == 0:
+        return plain
+    hk, a = h[known], g[known]
+    total = torch.zeros_like(plain[known])
+    for b in range(num_groups):
+        bb = torch.full_like(a, b)
+        if cov in ("pooled_mean", "pooled_full"):
+            s = st["d"][:, a, bb].transpose(0, 1)                               # (R, C, d): one shift per class
+            hs = F.normalize(hk[:, None, :] + s, dim=2)
+            total += torch.einsum("rcd,dc->rc", hs, W)
+        else:
+            s = st["t"][a, bb]
+            if cov == "random_shift":
+                s = s.norm(dim=1, keepdim=True) * st["r"][a, bb]
+            total += F.normalize(hk + s, dim=1) @ W
+    out = plain.clone()
+    out[known] = total / num_groups
+    return out
+
+
 class OTCFA(ArcFace):
     """ArcFace + loss.name, plus lam * the same loss on counterfactual features: the
-    pre-norm feature h of each image of class y and group a, moved by the Gaussian OT map
-    T_{y,a->b} to every other group b of otcfa.attrs (joint groups for several attributes).
-    The maps come from the train split (eval transform), once per epoch from epoch
-    otcfa.warmup on, with the current model. Only cells with >= otcfa.min_cell train images
-    are sources or targets. otcfa.null_map: the groups are shuffled inside each class before the
-    statistics (null-map control). No group at test time: predict is ArcFace's."""
+    pre-norm feature h of each image of class y and group a, moved to every other group b of
+    otcfa.attrs (joint groups for several attributes).
+    cov mean / diag / full: the Gaussian OT map T_{y,a->b} of each (class, group) cell. The maps come
+    from the train split (eval transform), at the start of each epoch from epoch otcfa.warmup on,
+    with the current model. Only cells with >= otcfa.min_cell train images are sources or targets.
+    otcfa.null_map: the groups are shuffled inside each class before the statistics (null-map control).
+    No group at test time: predict is ArcFace's.
+    cov shared / pooled_mean / pooled_full / random_shift: one shift shared by the classes, or per-class
+    shifts shrunk toward it (+ one OT map between pooled covariances), fit at the END of each epoch
+    from epoch warmup - 1 on (see the section above). predict is ArcFace's (no group); predict_avg is
+    the averaged predictor (needs the group), from epoch warmup on. The statistics are saved in every
+    checkpoint (ckpt_extra), and test.py loads them (load_ckpt)."""
 
     needs_train_eval = True
 
@@ -560,18 +692,30 @@ class OTCFA(ArcFace):
         self.cols = [demos[a] for a in o["attrs"]]
         self.sizes = [len(DEMO_PRESETS[a]) for a in o["attrs"]]
         self.G = math.prod(self.sizes)
-        self.mu = self.A = self.cell_ok = None        # set by start_epoch
+        self.mu = self.A = self.cell_ok = None        # set by start_epoch (per-cell maps)
         self._cf = None                               # (logits, labels) of the last train batch
+        self.shift = o["cov"] in C.OTCFA_SHIFT_COV
+        self.has_avg = self.shift
+        self.st, self.st_epoch, self.epoch = None, None, 0   # shared / pooled statistics (end_epoch)
+        self._t_prev, self._r = None, None
+        self._flip = None                             # train flip rate of the last batch
 
     def describe(self):
         o = self.cfg["otcfa"]
+        if self.shift:
+            return (f" | OT-CFA on {'x'.join(o['attrs'])} ({self.G} groups), lam {o['lam']}, cov {o['cov']}"
+                    + (f", shift_kappa {o['shift_kappa']}" if "shift_kappa" in o else "")
+                    + (f", eps {o['eps']}" if "eps" in o else "")
+                    + f", from epoch {o['warmup']} (statistics at the end of each epoch from {o['warmup'] - 1});"
+                    " averaged predictor logged as <split>_avg")
         return (f" | OT-CFA on {'x'.join(o['attrs'])} ({self.G} groups), lam {o['lam']}, kappa {o['kappa']}, "
                 f"cov {o['cov']}, min_cell {o['min_cell']}, from epoch {o['warmup']}"
                 + (", NULL map (groups shuffled in each class)" if o["null_map"] else ""))
 
     def start_epoch(self, net, loaders, out, epoch):
+        self.epoch = epoch
         o = self.cfg["otcfa"]
-        if o["lam"] == 0 or epoch < o["warmup"]:
+        if self.shift or o["lam"] == 0 or epoch < o["warmup"]:
             return False
         dev = torch.device(self.device)
         with torch.random.fork_rng(devices=[dev] if dev.type == "cuda" else []):   # same RNG stream as ArcFace
@@ -590,22 +734,110 @@ class OTCFA(ArcFace):
                    os.path.join(out, f"otcfa_stats_seed{self.cfg['seed']}.pt"))
         return False
 
+    def end_epoch(self, net, loaders, out, epoch):
+        """Shared / pooled options: fit the statistics with the weights after this epoch's training."""
+        o = self.cfg["otcfa"]
+        if not self.shift or epoch < o["warmup"] - 1:
+            return
+        dev = torch.device(self.device)
+        with torch.random.fork_rng(devices=[dev] if dev.type == "cuda" else []):   # same RNG stream as ArcFace
+            h, y, g = pre_norm_features(net, loaders["train_eval"], self.cols, self.sizes, dev)
+        st = shift_stats(h, y, g, self.cfg["data"]["num_classes"], self.G, o["cov"],
+                         o.get("shift_kappa"), o.get("eps"))
+        if o["cov"] == "random_shift":
+            if self._r is None:                           # once per run, own generator
+                self._r = random_directions(self.G, h.size(1),
+                                            torch.Generator().manual_seed(self.cfg["seed"] * 1000 + 11))
+            st["r"] = self._r.to(st["t"])
+        keep = g >= 0
+        spread = (h[keep].double() - st["mu"][y[keep], g[keep]]).pow(2).sum(1).mean().sqrt()
+        pairs = [(a, b) for a in range(self.G) for b in range(a + 1, self.G)]
+        t = st["t"]
+        cos_prev = ([F.cosine_similarity(t[a, b], self._t_prev[a, b], dim=0).item() for a, b in pairs]
+                    if self._t_prev is not None else None)
+        wsum = sum(st["w"][:, a, b] for a, b in pairs)
+        info = {"epoch": epoch, "w_share": [round(v, 4) for v in (wsum / wsum.sum()).tolist()],
+                "t_norm": [round(t[a, b].norm().item(), 4) for a, b in pairs],
+                "t_rel": [round((t[a, b].norm() / spread).item(), 4) for a, b in pairs],
+                "cos_prev": None if cos_prev is None else [round(v, 4) for v in cos_prev]}
+        self._t_prev = t.clone()
+        self.st = {k: v.float() for k, v in st.items()}
+        self.st_epoch = epoch
+        print(f"OT-CFA {o['cov']} (end of epoch {epoch}): |t| {info['t_norm']}, |t| / spread {info['t_rel']}, "
+              f"cos with last epoch {info['cos_prev']}, class weight shares {info['w_share']}")
+        if out is not None:
+            with open(os.path.join(out, f"otcfa_shift_seed{self.cfg['seed']}.txt"), "a") as f:
+                f.write(json.dumps(info) + "\n")
+
+    def avg_ready(self):
+        """The averaged predictor is used from epoch warmup on (statistics of the same weights)."""
+        return self.shift and self.st is not None and self.epoch >= self.cfg["otcfa"]["warmup"]
+
+    def ckpt_extra(self):
+        if not self.shift:
+            return {}
+        return {"otcfa_stats": None if self.st is None else {k: v.cpu() for k, v in self.st.items()},
+                "otcfa_stats_epoch": self.st_epoch}
+
+    def load_ckpt(self, ck):
+        if not self.shift:
+            return
+        if "otcfa_stats" not in ck:
+            raise ValueError(f"OT-CFA {self.cfg['otcfa']['cov']}: the checkpoint has no saved statistics "
+                             "(otcfa_stats); it was not made by this version of train.py")
+        self.st = None if ck["otcfa_stats"] is None else {k: v.to(self.device) for k, v in ck["otcfa_stats"].items()}
+        self.st_epoch, self.epoch = ck["otcfa_stats_epoch"], ck["epoch"]
+
     def train_logits(self, net, batch):
         y = batch["class_id"].to(self.device)
         with PreNorm(net) as store:
             logits = net(batch["image"].to(self.device), y)
         self._cf = None
+        g = None
         if self.mu is not None:
             g = group_ids(batch, self.cols, self.sizes).to(self.device)
             self._cf = cf_logits(net, store["h"], y, g, self.mu, self.A, self.G, self.cell_ok)
+        if self.shift and self.st is not None and self.epoch >= self.cfg["otcfa"]["warmup"]:
+            g = group_ids(batch, self.cols, self.sizes).to(self.device)
+            h = store["h"]
+            rows, ga, gb = cf_pairs(y, g, self.G)
+            if rows.numel() > 0:
+                st = {k: v.to(h.dtype) for k, v in self.st.items()}
+                hc = shift_transport(h[rows], y[rows], ga, gb, st, self.cfg["otcfa"]["cov"])
+                self._cf = (net.arcface(F.normalize(hc, p=2, dim=1), y[rows]), y[rows])
+                with torch.no_grad():                     # share of shifted rows whose predicted class changes
+                    cos = net.arcface.cosine
+                    p_real = cos(F.normalize(h[rows], dim=1)).argmax(1)
+                    p_cf = cos(F.normalize(hc, dim=1)).argmax(1)
+                    self._flip = (p_real != p_cf).float().mean()
         return logits
 
     def loss(self, logits, batch):
         real = self.criterion(logits, batch["class_id"].to(self.device))
         if self._cf is None:
-            return real, {"real": real.detach(), "cf": torch.zeros((), device=real.device)}
+            extra = {"real": real.detach(), "cf": torch.zeros((), device=real.device)}
+            if self.shift:
+                extra["flip"] = torch.zeros((), device=real.device)
+            return real, extra
         cf = self.criterion(*self._cf)
-        return real + self.cfg["otcfa"]["lam"] * cf, {"real": real.detach(), "cf": cf.detach()}
+        extra = {"real": real.detach(), "cf": cf.detach()}
+        if self.shift:
+            extra["flip"] = self._flip
+        return real + self.cfg["otcfa"]["lam"] * cf, extra
+
+    def predict_avg(self, net, batch):
+        """Averaged predictor: s * the mean over the groups of the shifted cosines (section above).
+        Needs the statistics (end_epoch or load_ckpt) and the group of each row."""
+        if self.st is None:
+            raise RuntimeError("OT-CFA predict_avg: no statistics yet")
+        with PreNorm(net) as store:
+            net(batch["image"].to(self.device))
+        h = store["h"]
+        g = group_ids(batch, self.cols, self.sizes).to(self.device)
+        W = F.normalize(net.arcface.kernel, p=2, dim=0)
+        st = {k: v.to(h.dtype) for k, v in self.st.items()}
+        cos = averaged_cosine(h, g, W, st, self.cfg["otcfa"]["cov"], self.G)
+        return cos.clamp(-1 + net.arcface.eps, 1 - net.arcface.eps) * net.arcface.s
 
 
 # ---------------- ACT: adversarial cell transport ----------------

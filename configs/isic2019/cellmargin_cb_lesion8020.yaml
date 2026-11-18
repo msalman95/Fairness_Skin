@@ -28,7 +28,7 @@ select:
 arcface:
   s: 4.0                       # logit scale (ArcFace paper: 64)
   m: 0.1                       # additive angular margin on the true class, radians (ArcFace paper: 0.5)
-  embedding_dim: 128
+  embedding_dim: 256
   dropout: 0.2
 
 # One margin per (class, group) cell (CellMargin section of scripts/methods.py), LDAM-style from the train counts:
@@ -62,7 +62,7 @@ train:
     gamma: 0.1
 
 metrics:
-  save_per_class_tpr: false    # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  save_per_class_tpr: true     # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
   skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
 
 output_root: outputs
