@@ -140,7 +140,9 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
   more for MEL). Thus the log also has `val_lesion/...`: the same per-image predictions,
   with the weight 1 / (val images of the lesion) for each image in every metric (fairness
   gaps and group BAcc too). The best_* checkpoints of `lesion8020` use these keys (the
-  checkpoint's `select_key` says which). The code stops if a val row has no `lesion_id`, or
+  checkpoint's `select_key` says which). The same checkpoints are also selected on plain
+  (per-image) `val/...`, with the suffix `_val` (`best_bacc_val`, `best_age_val`, ...), and
+  `test.py` evaluates both sets. The code stops if a val row has no `lesion_id`, or
   if a lesion has two classes, sexes or age groups. The hold-out test set has no
   `lesion_id`, so `test.py` stays per image. Runs on `lesion8020` from before this change
   selected best_* on `val/...`.
@@ -300,7 +302,8 @@ Configs:
   - Two predictors: plain (no group; the main method) and averaged (the mean of the scores of h
     and of h moved to the other group, with mean shifts only; it needs the group). The averaged
     metrics are logged as `<split>_avg/...` (NaN before `warmup`), with `flip_rate`; the
-    checkpoint `best_bacc_avg` is selected on `val_lesion_avg/Balanced_accuracy`. Every
+    checkpoint `best_bacc_avg` is selected on `val_lesion_avg/Balanced_accuracy` (and
+    `best_bacc_avg_val` on `val_avg/Balanced_accuracy`). Every
     checkpoint has the statistics of its epoch, and `test.py` evaluates each checkpoint with
     both predictors (`eval_split` `<split>_avg`, `primary` marks the predictor it was selected for).
 

@@ -21,7 +21,9 @@ the extra loss terms of the method (FairAdaBN: train/ce and train/spd).
 A method with a second, averaged predictor (OT-CFA shared / pooled options: method.has_avg) is
 evaluated twice each epoch; the averaged metrics are logged as <split>_avg/..., with flip_rate
 (share of images whose prediction differs from the plain one), and best_bacc_avg is selected on
-<select split>_avg/Balanced_accuracy. method.end_epoch runs after the training steps, before the
+<select split>_avg/Balanced_accuracy. On lesion8020 the same checkpoints are also selected on
+plain (per-image) val, with the suffix _val (best_bacc_val, ..., best_bacc_avg_val; E.ckpt_sets).
+method.end_epoch runs after the training steps, before the
 evaluation; method.ckpt_extra() is saved in every checkpoint.
 Outputs go to <output_root>/<dataset>/<split>/<name>/, with the resolved config.
 """
@@ -92,9 +94,6 @@ def save_best(net, val_metrics, best, out, cfg, epoch, keys=None, split=None, ex
     return f"  <- best {','.join(improved)}" if improved else ""
 
 
-AVG_KEYS = {"best_bacc_avg": E.SELECT_OVERALL["bacc"]}   # checkpoints of the averaged predictor
-
-
 def evaluate_avg(net, loaders, cfg, device, method, res, preds):
     """Metrics of the averaged predictor, as {<split>_avg: (metrics, tpr)}, with the share of images whose
     prediction differs from the plain predictor (flip_rate). Before method.avg_ready(): NaN metrics."""
@@ -140,8 +139,9 @@ def main():
     optimizer = build_optimizer(cfg, net)
     scheduler = build_scheduler(cfg, optimizer)
 
-    best = {n: (-1.0, -1) for n in E.select_keys(cfg)}   # ckpt name -> (best val value, epoch)
-    best_avg = {n: (-1.0, -1) for n in AVG_KEYS}          # averaged predictor (method.has_avg)
+    sets = E.ckpt_sets(cfg, method.has_avg)             # [(log split, {ckpt name: metric key})]
+    bests = [{n: (-1.0, -1) for n in keys} for _, keys in sets]   # ckpt name -> (best val value, epoch)
+    best = bests[0]
     for epoch in range(cfg["train"]["epochs"]):
         if method.start_epoch(net, loaders, out, epoch):     # the model changed (SCP pruning)
             optimizer = build_optimizer(cfg, net)
@@ -167,18 +167,18 @@ def main():
         extra = method.ckpt_extra()
         save_ckpt(net, os.path.join(out, f"last_seed{seed}.pth"), cfg, epoch, **extra)
         sel = E.select_split(cfg)
-        tag = save_best(net, res[sel][0], best, out, cfg, epoch, extra=extra)
-        if method.has_avg:
-            tag += save_best(net, res[f"{sel}_avg"][0], best_avg, out, cfg, epoch, keys=AVG_KEYS,
-                             split=f"{sel}_avg", extra=extra).replace("best", "best avg", 1)
+        tag = ""
+        for i, ((split, keys), b) in enumerate(zip(sets, bests)):
+            t = save_best(net, res[split][0], b, out, cfg, epoch, keys=keys, split=split, extra=extra)
+            tag += t.replace("best", f"best ({split})", 1) if i else t
         head = f"epoch {epoch:3d} | " + " ".join(f"{k} {v:.4f}" for k, v in tr.items()) + " "
         order = [sel] + [s for s in res if s != sel]
         for i, s in enumerate(order):
             print(f"{head if i == 0 else '':{len(head)}}| {s:<17} {E.fmt(res[s][0], cfg)}{tag if i == 0 else ''}")
 
-    avg = (f"; averaged predictor: {AVG_KEYS['best_bacc_avg']} {best_avg['best_bacc_avg'][0]:.4f} at epoch "
-           f"{best_avg['best_bacc_avg'][1]}" if method.has_avg else "")
-    print(f"done (seed {seed}). best val {summary(best, cfg)}{avg}; weights + log in '{out}'")
+    more = "".join(f"; on {split}: " + "; ".join(f"{n} {v:.4f} at epoch {e}" for n, (v, e) in b.items())
+                   for (split, _), b in zip(sets[1:], bests[1:]))
+    print(f"done (seed {seed}). best val {summary(best, cfg)}{more}; weights + log in '{out}'")
 
 
 if __name__ == "__main__":

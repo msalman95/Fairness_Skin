@@ -4,7 +4,8 @@
                    [--ckpt best_bacc best_sex last | path/to/model.pth] [--splits test hold_out_test_set]
 
 Default checkpoints: every best_* checkpoint train.py saves (best_acc, best_bacc, best_f1,
-best_<axis> for each axis in `select`), plus last.
+best_<axis> for each axis in `select`), plus last; on lesion8020 also the same checkpoints
+selected on plain val (suffix _val, scripts/engine.py ckpt_sets).
 Default splits: every eval split except val ("paper": test + hold_out_test_set;
 "lesion8020": hold_out_test_set, which is its test set).
 Methods that need the sensitive attribute at test time (FairAdaBN, GIM) take it from each
@@ -36,7 +37,7 @@ def run(cfg, args):
             raise ValueError(f"split '{s}' not in {all_splits} for split condition {cfg['data']['split']}")
 
     method = get_method(cfg, device)
-    names = args.ckpt or list(E.select_keys(cfg)) + ["last"] + (["best_bacc_avg"] if method.has_avg else [])
+    names = args.ckpt or [n for _, keys in E.ckpt_sets(cfg, method.has_avg) for n in keys] + ["last"]
     ckpts = {n: n if n.endswith(".pth") else os.path.join(out, f"{n}_seed{seed}.pth") for n in names}
     for n, path in ckpts.items():
         if not os.path.exists(path):
@@ -59,7 +60,7 @@ def run(cfg, args):
                 predictors.append(("avg", method.predict_avg, "_avg"))
             else:
                 print(f"  (no averaged predictor: epoch {ck['epoch']} is before otcfa.warmup)")
-        primary = "avg" if n.endswith("_avg") else "plain"
+        primary = "avg" if "_avg" in n else "plain"
         for s in splits:
             for pred_name, predict, suffix in predictors:
                 m, tpr = E.evaluate(net, loaders[s], cfg, device, predict=predict)

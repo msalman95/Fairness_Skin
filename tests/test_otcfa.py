@@ -442,6 +442,10 @@ def test_train_and_test_run(cov, tmp_path, monkeypatch):
     best = torch.load(os.path.join(out, "best_bacc_avg_seed42.pth"))
     assert best["epoch"] >= 2 and best["otcfa_stats_epoch"] == best["epoch"]
     assert best["select_key"] == "val_lesion_avg/Balanced_accuracy"
+    for name in [n for _, keys in E.ckpt_sets(cfg, True) for n in keys]:            # lesion8020: also on plain val
+        assert os.path.exists(os.path.join(out, f"{name}_seed42.pth"))
+    assert torch.load(os.path.join(out, "best_bacc_val_seed42.pth"))["select_key"] == "val/Balanced_accuracy"
+    assert torch.load(os.path.join(out, "best_bacc_avg_val_seed42.pth"))["select_key"] == "val_avg/Balanced_accuracy"
     last = torch.load(os.path.join(out, "last_seed42.pth"))
     assert last["otcfa_stats_epoch"] == 3 and last["otcfa_stats"] is not None
 
@@ -470,3 +474,13 @@ def test_train_and_test_run(cov, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["test.py", "--config", "x", "--ckpt", os.path.join(out, "bad.pth")])
     with pytest.raises(ValueError, match="no saved statistics"):
         TE.main()
+
+
+def test_ckpt_sets():
+    les = shift_cfg("shared")
+    sets = E.ckpt_sets(les, True)
+    assert [s for s, _ in sets] == ["val_lesion", "val", "val_lesion_avg", "val_avg"]
+    assert sets[1][1] == {f"{n}_val": k for n, k in E.select_keys(les).items()}
+    assert sets[3][1] == {"best_bacc_avg_val": "Balanced_accuracy"}
+    paper = C.load_config("configs/isic2019/arcface_cb_paper.yaml")
+    assert E.ckpt_sets(paper) == [("val", E.select_keys(paper))]                 # paper split: unchanged

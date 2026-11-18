@@ -110,6 +110,22 @@ def select_split(cfg):
     return "val_lesion" if cfg["data"]["split"] in LESION_VAL else "val"
 
 
+def ckpt_sets(cfg, has_avg=False):
+    """[(log split, {checkpoint name: metric key})] of all best_* checkpoints of a run.
+    select_split (val_lesion on lesion8020, else val): select_keys(cfg). On lesion8020 also
+    plain (per-image) val: the same checkpoints with the suffix _val (best_bacc_val, ...).
+    has_avg (averaged predictor): best_bacc_avg on <select split>_avg (and best_bacc_avg_val on val_avg)."""
+    sel, keys = select_split(cfg), select_keys(cfg)
+    sets = [(sel, keys)]
+    if sel != "val":
+        sets.append(("val", {f"{n}_val": k for n, k in keys.items()}))
+    if has_avg:
+        sets.append((f"{sel}_avg", {"best_bacc_avg": SELECT_OVERALL["bacc"]}))
+        if sel != "val":
+            sets.append(("val_avg", {"best_bacc_avg_val": SELECT_OVERALL["bacc"]}))
+    return sets
+
+
 def lesion_weights(df, cols=("class_id", "sex_binary", "age_binary")):
     """1 / (number of rows of the lesion) for each row of df, in row order.
 
