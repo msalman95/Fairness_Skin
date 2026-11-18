@@ -169,12 +169,15 @@ def evaluate(net, loader, cfg, device, predict=None):
     return split_metrics(*predict_split(net, loader, cfg, device, predict), cfg)
 
 
-def evaluate_epoch(net, loaders, cfg, device, predict=None):
+def evaluate_epoch(net, loaders, cfg, device, predict=None, preds=None):
     """{split: (metrics, tpr)} for every eval split, plus "val_lesion" (lesion-weighted val,
-    from the same val predictions) on the conditions in LESION_VAL."""
+    from the same val predictions) on the conditions in LESION_VAL. preds: if a dict is given,
+    the predicted classes of each eval split are put in it (split -> array)."""
     res = {}
     for s in eval_splits(cfg):
         pred, lab, groups = predict_split(net, loaders[s], cfg, device, predict)
+        if preds is not None:
+            preds[s] = pred
         res[s] = split_metrics(pred, lab, groups, cfg)
         if s == "val" and select_split(cfg) == "val_lesion":
             df = loaders[s].dataset.df            # eval loader: no shuffle, so df row order

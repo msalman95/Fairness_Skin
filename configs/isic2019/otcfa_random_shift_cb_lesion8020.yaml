@@ -1,0 +1,72 @@
+# OT-CFA, cov: random_shift (R6, control: the same |t| in a random direction). ArcFace + class-balanced CE (same settings as arcface_cb_lesion8020.yaml),
+# plus lam * the same loss on shifted features between the age groups (shared / pooled maps,
+# scripts/methods.py). Statistics are fit at the end of each epoch from epoch warmup - 1 on.
+# Two predictors: plain (no group at test time; main method) and averaged (needs the age group),
+# logged as <split>_avg/...; checkpoints best_* (plain) and best_bacc_avg (averaged).
+# Run:  python train.py --config configs/isic2019/otcfa_random_shift_cb_lesion8020.yaml --seed 42
+#       python test.py  --config configs/isic2019/otcfa_random_shift_cb_lesion8020.yaml --seed 42
+
+name: otcfa_random_shift_cb_lesion8020 # output folder: outputs/<dataset>/<split>/<name>/
+method: OTCFA
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: isic2019            # only isic2019 for now
+  root: /local/scratch/datasets/Medical/ISIC2019   # split CSVs, image folders, hold-out CSV
+  split: lesion8020            # paper (val + test + hold_out_test_set) | lesion8020 (val + hold_out_test_set)
+  num_classes: 8
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  sex: Male
+  age: Young
+
+# ArcFace head: backbone feature -> Dropout -> Linear(embedding_dim) -> BN -> L2-norm,
+# then cosine to one normalized weight vector per class.
+arcface:
+  s: 4.0                       # logit scale (ArcFace paper: 64)
+  m: 0.1                       # additive angular margin on the true class, radians (ArcFace paper: 0.5)
+  embedding_dim: 256
+  dropout: 0.2
+
+# OT-CFA term, shared / pooled maps (OT-CFA section of scripts/methods.py).
+otcfa:
+  attrs: [age]                 # axes of the dataset; one axis -> its groups only
+  lam: 1.0                     # weight of the shifted-feature loss; 0 -> exactly ArcFace + CB
+  cov: random_shift            # shared | pooled_mean | pooled_full | random_shift (control)  (old: mean | diag | full)
+  warmup: 5                    # first epoch with the shifted-feature term and the averaged predictor (>= 1)
+
+sampler: none                  # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: sex              # axis for sampler: group (also the dataset's "sensitive" key)
+
+loss:
+  name: cb                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
+  beta: 0.9999                 # class weight (1 - beta) / (1 - beta^n), n = train images of the class
+
+model:
+  arch: resnet18               # resnet18 | vgg11_bn
+  pretrained: true             # ImageNet (torchvision IMAGENET1K_V1)
+
+train:
+  epochs: 200
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  scheduler:
+    name: step                 # StepLR, stepped once per epoch
+    step_size: 160
+    gamma: 0.1
+
+metrics:
+  save_per_class_tpr: true     # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
+
+output_root: outputs

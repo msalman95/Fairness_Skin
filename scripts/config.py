@@ -36,8 +36,7 @@ METHOD_SCHEMA = {
                     "score_batch": None, "stage1": None, "stage1_ckpt": None}},
     # ArcFace head, plus the OT-CFA term (OT-CFA section of scripts/methods.py).
     "OTCFA": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
-              "otcfa": {"attrs": None, "lam": None, "kappa": None, "eps": None, "cov": None,
-                        "min_cell": None, "null_map": None, "warmup": None}},
+              "otcfa": {"attrs": None, "lam": None, "cov": None, "warmup": None}},   # + OTCFA_COV_KEYS[cov]
     "FairMoE": {"fairmoe": {"attr": None, "mi_weight": None}},
     # ArcFace head, plus the ACT term (adversarial cell transport, ACT section of scripts/methods.py).
     "ACT": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
@@ -49,7 +48,16 @@ METHOD_SCHEMA = {
 }
 ACT_DIRECTIONS = ("adv", "competitor", "random")
 ACT_WEIGHTS = ("dro", "none")
-OTCFA_COV = ("full", "diag", "mean")
+OTCFA_CELL_COV = ("full", "diag", "mean")                 # per-cell maps, fit at the start of each epoch
+OTCFA_SHIFT_COV = ("shared", "pooled_mean", "pooled_full", "random_shift")   # shared / pooled maps, fit at the end
+OTCFA_COV = OTCFA_CELL_COV + OTCFA_SHIFT_COV
+# otcfa.cov -> its extra keys in the otcfa section (only the options that use a key have it).
+OTCFA_COV_KEYS = {
+    **{c: {"kappa": None, "eps": None, "min_cell": None, "null_map": None} for c in OTCFA_CELL_COV},
+    "shared": {}, "random_shift": {},
+    "pooled_mean": {"shift_kappa": None},
+    "pooled_full": {"shift_kappa": None, "eps": None},
+}
 # Methods that start from a trained run (stage 1) -> their config section.
 STAGE1_SECTION = {"GIM": "gim", "SCP": "scp"}
 SAMPLERS = ("none", "class", "group")
@@ -95,6 +103,11 @@ def validate(cfg):
     if sch_name is not None and sch_name not in SCHEDULER_SCHEMA:
         raise ValueError(f"train.scheduler.name must be one of {list(SCHEDULER_SCHEMA)}, got {sch_name!r}")
     schema["train"] = {**SCHEMA["train"], "scheduler": {"name": None, **SCHEDULER_SCHEMA.get(sch_name, {})}}
+    if cfg.get("method") == "OTCFA" and isinstance(cfg.get("otcfa"), dict):
+        cov = cfg["otcfa"].get("cov")
+        if cov not in OTCFA_COV:
+            raise ValueError(f"otcfa.cov must be one of {OTCFA_COV}, got {cov!r}")
+        schema["otcfa"] = {**METHOD_SCHEMA["OTCFA"]["otcfa"], **OTCFA_COV_KEYS[cov]}
     _check_keys(cfg, schema)
     d = cfg["data"]
     demos = demos_for_dataset(d["dataset"])       # also stops on an unknown dataset
@@ -176,17 +189,29 @@ def validate(cfg):
         for attr in o["attrs"]:
             if attr not in demos:
                 raise ValueError(f"otcfa.attrs: '{attr}' not in {list(demos)}")
-        o["lam"], o["kappa"], o["eps"] = float(o["lam"]), float(o["kappa"]), float(o["eps"])
-        if o["lam"] < 0 or o["kappa"] < 0 or o["eps"] <= 0:
-            raise ValueError(f"otcfa: need lam >= 0, kappa >= 0, eps > 0, got {o['lam']}, {o['kappa']}, {o['eps']}")
-        if o["cov"] not in OTCFA_COV:
-            raise ValueError(f"otcfa.cov must be one of {OTCFA_COV}, got {o['cov']!r}")
-        if not isinstance(o["min_cell"], int) or isinstance(o["min_cell"], bool) or o["min_cell"] < 0:
+        o["lam"] = float(o["lam"])
+        if o["lam"] < 0:
+            raise ValueError(f"otcfa: need lam >= 0, got {o['lam']}")
+        if "kappa" in o:
+            o["kappa"] = float(o["kappa"])
+            if o["kappa"] < 0:
+                raise ValueError(f"otcfa: need kappa >= 0, got {o['kappa']}")
+        if "eps" in o:
+            o["eps"] = float(o["eps"])
+            if o["eps"] <= 0:
+                raise ValueError(f"otcfa: need eps > 0, got {o['eps']}")
+        if "shift_kappa" in o:
+            o["shift_kappa"] = float(o["shift_kappa"])
+            if o["shift_kappa"] < 0:
+                raise ValueError(f"otcfa: need shift_kappa >= 0, got {o['shift_kappa']}")
+        if "min_cell" in o and (not isinstance(o["min_cell"], int) or isinstance(o["min_cell"], bool) or o["min_cell"] < 0):
             raise ValueError(f"otcfa.min_cell must be an integer >= 0, got {o['min_cell']!r}")
-        if not isinstance(o["null_map"], bool):
+        if "null_map" in o and not isinstance(o["null_map"], bool):
             raise ValueError(f"otcfa.null_map must be true or false, got {o['null_map']!r}")
-        if not isinstance(o["warmup"], int) or isinstance(o["warmup"], bool) or not 0 <= o["warmup"] < cfg["train"]["epochs"]:
-            raise ValueError(f"otcfa.warmup must be an integer in [0, train.epochs), got {o['warmup']!r}")
+        low = 1 if o["cov"] in OTCFA_SHIFT_COV else 0   # shift options: first fit at the end of epoch warmup - 1
+        if not isinstance(o["warmup"], int) or isinstance(o["warmup"], bool) or not low <= o["warmup"] < cfg["train"]["epochs"]:
+            raise ValueError(f"otcfa.warmup must be an integer in [{low}, train.epochs) for cov {o['cov']}, "
+                             f"got {o['warmup']!r}")
     for method, sec in (("ACT", "act"), ("CellMargin", "cellmargin")):
         if cfg["method"] != method:
             continue
@@ -266,8 +291,13 @@ def act_tag(cfg):
 
 
 def otcfa_tag(cfg):
-    """All otcfa settings in one folder name, e.g. sex+age_diag_lam1_k10_eps0.01_min10_w5 (+ _null)."""
+    """All otcfa settings in one folder name, e.g. sex+age_diag_lam1_k10_eps0.01_min10_w5 (+ _null);
+    shared / pooled options: e.g. age_pooled_full_lam1_sk300_eps0.01_w5, age_shared_lam1_w5."""
     o = cfg["otcfa"]
+    if o["cov"] in OTCFA_SHIFT_COV:
+        return (f"{'+'.join(o['attrs'])}_{o['cov']}_lam{o['lam']:g}"
+                + (f"_sk{o['shift_kappa']:g}" if "shift_kappa" in o else "")
+                + (f"_eps{o['eps']:g}" if "eps" in o else "") + f"_w{o['warmup']}")
     return (f"{'+'.join(o['attrs'])}_{o['cov']}_lam{o['lam']:g}_k{o['kappa']:g}_eps{o['eps']:g}"
             f"_min{o['min_cell']}_w{o['warmup']}" + ("_null" if o["null_map"] else ""))
 

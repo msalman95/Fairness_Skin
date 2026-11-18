@@ -50,7 +50,7 @@ train:
     gamma: 0.1
 
 metrics:
-  save_per_class_tpr: false    # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  save_per_class_tpr: true     # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
   skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
 
 output_root: outputs

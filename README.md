@@ -67,6 +67,9 @@ Done:
 - [x] OT-CFA (our method, lesion split only): ArcFace + CB, plus the same loss on
       class-conditional Gaussian OT "counterfactual" features between demographic groups,
       with a null-map control.
+- [x] OT-CFA shared / pooled maps (age): one within-class age shift shared by the classes
+      (or per-class shifts shrunk toward it, plus one OT map between pooled covariances),
+      with a random-direction control; plain and averaged (group-aware) predictors.
 - [x] FairMoE (Xu et al., MICCAI 2025) with ResNet18: one expert per sex or age group in
       every block conv, with the train router (group label as input) also at test time.
 
@@ -158,7 +161,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `arcface.*` | only for `method: ArcFace` and `OTCFA`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 | `gim.*` | only for `method: GIM` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the axis whose groups get their own mask), `ratio` (masked channels per group = `int(ratio * 512)`), `stage1` (run name of the stage 1 model, same split), `stage1_ckpt` (`last` or a `best_*` checkpoint of that run; the seed is the seed of this run) |
-| `otcfa.*` | only for `method: OTCFA`: `attrs` (list of axes; the group is their joint value, e.g. `[sex, age]` -> 4 groups), `lam` (weight of the counterfactual loss; 0 = ArcFace + CB), `kappa` (shrinkage of a cell to its class prior, in images), `eps` (ridge on each cell covariance), `cov` (`diag`, `mean` or `full`), `min_cell` (fewer train images: the cell is not a source or a target), `null_map` (shuffle the groups inside each class: the null control), `warmup` (first epoch with the term) |
+| `otcfa.*` | only for `method: OTCFA`: `attrs` (list of axes; the group is their joint value, e.g. `[sex, age]` -> 4 groups), `lam` (weight of the counterfactual loss; 0 = ArcFace + CB), `kappa` (shrinkage of a cell to its class prior, in images), `eps` (ridge on each cell covariance), `cov` (`diag`, `mean` or `full`; or `shared`, `pooled_mean`, `pooled_full`, `random_shift`, with `shift_kappa` (shrinkage of a class shift toward t, in images) and their own keys, see below), `min_cell` (fewer train images: the cell is not a source or a target), `null_map` (shuffle the groups inside each class: the null control), `warmup` (first epoch with the term) |
 | `fairmoe.*` | only for `method: FairMoE` (ResNet18): `attr` (`sex` or `age`, one expert per group; the test set needs it too), `mi_weight` (weight of the MI loss) |
 | `scp.*` | only for `method: SCP` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the label of the score), `ratio` (channels pruned per round = `int(ratio * 512)`), `rounds` (prune rounds; `train.epochs` must be a multiple), `temperature` (T of the score), `score_batch` (images per score batch), `stage1`, `stage1_ckpt` (as for GIM) |
 
@@ -281,6 +284,25 @@ Configs:
     `--set otcfa.*` sweep does not overwrite other runs (same `--set` for `test.py`). Log
     and test rows have `otcfa_*` fields. Each run writes the last statistics to
     `otcfa_stats_seed*.pt`.
+
+- `configs/isic2019/otcfa_{pooled_full,shared,random_shift,pooled_mean}_cb_lesion8020.yaml`:
+  OT-CFA with shared / pooled maps on age (one file per run; formulas in the OT-CFA section of
+  `scripts/methods.py`). `otcfa.cov`: `shared` (h + t), `pooled_mean` (h + d_c, the class shift
+  shrunk toward t with `shift_kappa`), `pooled_full` (also the OT map between the pooled
+  within-class covariances of the two groups, ridge `eps`), `random_shift` (control: the same
+  size as t in a random direction). The config check accepts only the keys of each option
+  (`kappa`, `min_cell`, `null_map` are for `mean`/`diag`/`full` only), and `warmup >= 1`. Notes:
+  - The statistics are fit at the end of each epoch (after its training steps, before its
+    evaluation) from epoch `warmup - 1` on, from all (class, group) cells; an empty cell stops
+    the run. `otcfa_shift_seed*.txt` has, per epoch, the class weight shares, |t|, |t| / spread
+    and the cosine of t with the last epoch's t. `train/flip`: share of shifted train rows whose
+    predicted class changes.
+  - Two predictors: plain (no group; the main method) and averaged (the mean of the scores of h
+    and of h moved to the other group, with mean shifts only; it needs the group). The averaged
+    metrics are logged as `<split>_avg/...` (NaN before `warmup`), with `flip_rate`; the
+    checkpoint `best_bacc_avg` is selected on `val_lesion_avg/Balanced_accuracy`. Every
+    checkpoint has the statistics of its epoch, and `test.py` evaluates each checkpoint with
+    both predictors (`eval_split` `<split>_avg`, `primary` marks the predictor it was selected for).
 
 - `configs/isic2019/fairmoe_{sex,age}_{paper,lesion8020}.yaml`: FairMoE (ref. 10), with the
   settings of `baseline_classsampler_{paper,lesion8020}` (the official code also uses a class

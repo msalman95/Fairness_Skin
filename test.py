@@ -9,6 +9,9 @@ Default splits: every eval split except val ("paper": test + hold_out_test_set;
 "lesion8020": hold_out_test_set, which is its test set).
 Methods that need the sensitive attribute at test time (FairAdaBN, GIM) take it from each
 batch (scripts/methods.py predict). GIM and SCP masks are in their checkpoints.
+OT-CFA shared / pooled options: also best_bacc_avg, and every checkpoint is evaluated with the plain
+and the averaged predictor (eval_split <split>_avg, with the statistics saved in the checkpoint;
+"primary" marks the predictor the checkpoint was selected for).
 Writes one JSONL row per (checkpoint, split) to test_seed<seed>.txt in the run folder.
 """
 import os
@@ -32,7 +35,8 @@ def run(cfg, args):
         if s not in all_splits:
             raise ValueError(f"split '{s}' not in {all_splits} for split condition {cfg['data']['split']}")
 
-    names = args.ckpt or list(E.select_keys(cfg)) + ["last"]
+    method = get_method(cfg, device)
+    names = args.ckpt or list(E.select_keys(cfg)) + ["last"] + (["best_bacc_avg"] if method.has_avg else [])
     ckpts = {n: n if n.endswith(".pth") else os.path.join(out, f"{n}_seed{seed}.pth") for n in names}
     for n, path in ckpts.items():
         if not os.path.exists(path):
@@ -41,21 +45,30 @@ def run(cfg, args):
     E.seed_everything(seed)
     loaders = E.build_loaders(cfg)
     net = E.build_model(cfg, pretrained=False).to(device)   # weights come from the checkpoint
-    predict = get_method(cfg, device).predict
     log_path = os.path.join(out, f"test_seed{seed}.txt")
     tpr_path = os.path.join(out, f"test_per_class_tpr_seed{seed}.txt")
 
     for n, path in ckpts.items():
         ck = torch.load(path, map_location=device)
         net.load_state_dict(ck["model"])
+        method.load_ckpt(ck)                    # OT-CFA shared / pooled: the saved statistics
         print(f"{n} (epoch {ck['epoch']}): {path}")
+        predictors = [("plain", method.predict, "")]
+        if method.has_avg:
+            if method.avg_ready():
+                predictors.append(("avg", method.predict_avg, "_avg"))
+            else:
+                print(f"  (no averaged predictor: epoch {ck['epoch']} is before otcfa.warmup)")
+        primary = "avg" if n.endswith("_avg") else "plain"
         for s in splits:
-            m, tpr = E.evaluate(net, loaders[s], cfg, device, predict=predict)
-            meta = E.run_meta(cfg, ckpt=n, epoch=ck["epoch"], eval_split=s)
-            save_metrics(m, log_path, **meta)
-            if tpr is not None:
-                save_per_class_tpr({s: tpr}, tpr_path, **meta)
-            print(f"  {s:<17} {E.fmt(m, cfg)}")
+            for pred_name, predict, suffix in predictors:
+                m, tpr = E.evaluate(net, loaders[s], cfg, device, predict=predict)
+                extra = {"predictor": pred_name, "primary": pred_name == primary} if method.has_avg else {}
+                meta = E.run_meta(cfg, ckpt=n, epoch=ck["epoch"], eval_split=s + suffix, **extra)
+                save_metrics(m, log_path, **meta)
+                if tpr is not None:
+                    save_per_class_tpr({s + suffix: tpr}, tpr_path, **meta)
+                print(f"  {s + suffix:<21} {E.fmt(m, cfg)}")
     print(f"results in '{log_path}'")
 
 
