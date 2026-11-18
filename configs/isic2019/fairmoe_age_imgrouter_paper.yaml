@@ -1,0 +1,63 @@
+# FairMoE (Xu et al., MICCAI 2025), image-only router variant, one expert per age group, on the ISIC 2019 "paper" split (60/20/20, seed 4242).
+# Same training settings as baseline_classsampler_paper.yaml (ResNet18, ImageNet, Adam 1e-4,
+# wd 1e-4, StepLR(160, 0.1), 200 epochs, batch 256, class sampler as in the official code),
+# plus the MI loss (weight 0.01, paper). The router sees only the image (paper Eq. 2: s_k(x));
+# the age label is used only in training (alpha_k and the MI loss), so the test set does not need it.
+# Run:  python train.py --config configs/isic2019/fairmoe_age_imgrouter_paper.yaml --seed 42
+#       python test.py  --config configs/isic2019/fairmoe_age_imgrouter_paper.yaml --seed 42
+
+name: fairmoe_age_imgrouter_paper  # output folder: outputs/<dataset>/<split>/<name>/
+method: FairMoE
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: isic2019            # only isic2019 for now
+  root: /local/scratch/datasets/Medical/ISIC2019   # split CSVs, image folders, hold-out CSV
+  split: paper                 # paper (val + test + hold_out_test_set) | lesion8020 (val + hold_out_test_set)
+  num_classes: 8
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  sex: Male
+  age: Young
+
+# FairMoE: every block conv of ResNet18 (16 layers) is 2 experts mixed by a router that
+# sees only the image; the MI loss with the group label of `attr` trains it to split by group.
+fairmoe:
+  attr: age                    # sex | age: one expert per group of this axis
+  mi_weight: 0.01              # weight of the MI loss (paper; official code default 0.1)
+  router_input: image          # image+group: the router takes the group label (also at test time) | image: image only
+
+sampler: class                 # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: sex              # axis for sampler: group (also the dataset's "sensitive" key)
+
+loss:
+  name: ce                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
+
+model:
+  arch: resnet18               # resnet18 only for FairMoE
+  pretrained: true             # ImageNet (torchvision IMAGENET1K_V1)
+
+train:
+  epochs: 200
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  scheduler:
+    name: step                 # StepLR, stepped once per epoch
+    step_size: 160
+    gamma: 0.1
+
+metrics:
+  save_per_class_tpr: true     # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
+
+output_root: outputs

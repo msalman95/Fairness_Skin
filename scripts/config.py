@@ -37,7 +37,7 @@ METHOD_SCHEMA = {
     # ArcFace head, plus the OT-CFA term (OT-CFA section of scripts/methods.py).
     "OTCFA": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
               "otcfa": {"attrs": None, "lam": None, "cov": None, "warmup": None}},   # + OTCFA_COV_KEYS[cov]
-    "FairMoE": {"fairmoe": {"attr": None, "mi_weight": None}},
+    "FairMoE": {"fairmoe": {"attr": None, "mi_weight": None, "router_input": None}},
     # ArcFace head, plus the ACT term (adversarial cell transport, ACT section of scripts/methods.py).
     "ACT": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
             "act": {"attrs": None, "lam": None, "rho": None, "direction": None, "weights": None,
@@ -46,6 +46,7 @@ METHOD_SCHEMA = {
     "CellMargin": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
                    "cellmargin": {"attrs": None, "m_max": None}},
 }
+FAIRMOE_ROUTER_INPUTS = ("image+group", "image")   # router input: image features + group label, or image only
 ACT_DIRECTIONS = ("adv", "competitor", "random")
 ACT_WEIGHTS = ("dro", "none")
 OTCFA_CELL_COV = ("full", "diag", "mean")                 # per-cell maps, fit at the start of each epoch
@@ -244,6 +245,8 @@ def validate(cfg):
         f["mi_weight"] = float(f["mi_weight"])
         if f["mi_weight"] < 0:
             raise ValueError(f"fairmoe.mi_weight must be >= 0, got {f['mi_weight']}")
+        if f["router_input"] not in FAIRMOE_ROUTER_INPUTS:
+            raise ValueError(f"fairmoe.router_input must be one of {FAIRMOE_ROUTER_INPUTS}, got {f['router_input']!r}")
     # PyYAML reads "1e-4" (no dot) as a string; make the numbers numbers.
     opt, sch = cfg["train"]["optimizer"], cfg["train"]["scheduler"]
     opt["lr"], opt["weight_decay"] = float(opt["lr"]), float(opt["weight_decay"])

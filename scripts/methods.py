@@ -16,7 +16,8 @@ A method that changes the model during training (SCP prunes channels every few
 epochs) does that in start_epoch(), which train.py calls before each epoch; when it
 returns True, train.py makes a new optimizer (and scheduler). OT-CFA also uses
 start_epoch, to compute its maps (the model does not change: it returns False).
-FairMoE routes each image by its group label in training and at test time.
+FairMoE routes each image by its group label in training and at test time (router_input:
+image+group), or by the image only (router_input: image; the label is then used only in training).
 ACT (adversarial cell transport) adds a robust loss on whole (class, group) cells moved by their
 worst-case shift; it needs no extra data pass (its cell statistics come from the train batches).
 CellMargin (baseline for ACT) gives each (class, group) cell its own ArcFace margin.
@@ -1084,16 +1085,20 @@ class FairMoE(Method):
     logits + fairmoe.mi_weight * the sum over the MoE layers of -I(group; expert)
     (official train_moe.py). The router takes the group label, in training and at test
     time (the authors: use the train router at test time); in eval mode the model
-    changes nothing (alpha_k stays as saved). The test set needs the same attribute."""
+    changes nothing (alpha_k stays as saved). The test set needs the same attribute.
+    fairmoe.router_input: image -> the routers see only the image; the group is used only in
+    training (alpha_k, MI loss). In eval mode predict gives the model a group of zeros, so
+    the prediction cannot depend on the label."""
 
     def __init__(self, cfg, device, train_df=None):
         super().__init__(cfg, device, train_df)
         self.col = demos_for_dataset(cfg["data"]["dataset"])[cfg["fairmoe"]["attr"]]
+        self.use_group = cfg["fairmoe"]["router_input"] == "image+group"
         self._mi = None                                   # MI loss of the last train batch
 
     def describe(self):
         f = self.cfg["fairmoe"]
-        return f" | experts by {f['attr']}, mi_weight {f['mi_weight']}"
+        return f" | experts by {f['attr']}, mi_weight {f['mi_weight']}, router input {f['router_input']}"
 
     def train_logits(self, net, batch):
         logits = self.predict(net, batch)
@@ -1105,7 +1110,10 @@ class FairMoE(Method):
         return ce + self.cfg["fairmoe"]["mi_weight"] * self._mi, {"ce": ce.detach(), "mi": self._mi.detach()}
 
     def predict(self, net, batch):
-        return net(batch["image"].to(self.device), batch[self.col].to(self.device))
+        g = batch[self.col].to(self.device)
+        if not self.use_group and not net.training:
+            g = torch.zeros_like(g)                       # image-only router: no label at test time
+        return net(batch["image"].to(self.device), g)
 
 
 METHODS = {"Vanilla": Method, "ArcFace": ArcFace, "FairAdaBN": FairAdaBN, "GIM": GIM, "SCP": SCP,

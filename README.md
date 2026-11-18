@@ -72,6 +72,8 @@ Done:
       with a random-direction control; plain and averaged (group-aware) predictors.
 - [x] FairMoE (Xu et al., MICCAI 2025) with ResNet18: one expert per sex or age group in
       every block conv, with the train router (group label as input) also at test time.
+- [x] FairMoE image-only router variant (`fairmoe.router_input: image`): no group label at
+      test time; kept next to the label-input version for comparison.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -164,7 +166,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 | `gim.*` | only for `method: GIM` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the axis whose groups get their own mask), `ratio` (masked channels per group = `int(ratio * 512)`), `stage1` (run name of the stage 1 model, same split), `stage1_ckpt` (`last` or a `best_*` checkpoint of that run; the seed is the seed of this run) |
 | `otcfa.*` | only for `method: OTCFA`: `attrs` (list of axes; the group is their joint value, e.g. `[sex, age]` -> 4 groups), `lam` (weight of the counterfactual loss; 0 = ArcFace + CB), `kappa` (shrinkage of a cell to its class prior, in images), `eps` (ridge on each cell covariance), `cov` (`diag`, `mean` or `full`; or `shared`, `pooled_mean`, `pooled_full`, `random_shift`, with `shift_kappa` (shrinkage of a class shift toward t, in images) and their own keys, see below), `min_cell` (fewer train images: the cell is not a source or a target), `null_map` (shuffle the groups inside each class: the null control), `warmup` (first epoch with the term) |
-| `fairmoe.*` | only for `method: FairMoE` (ResNet18): `attr` (`sex` or `age`, one expert per group; the test set needs it too), `mi_weight` (weight of the MI loss) |
+| `fairmoe.*` | only for `method: FairMoE` (ResNet18): `attr` (`sex` or `age`, one expert per group), `mi_weight` (weight of the MI loss), `router_input` (`image+group`: the router takes the group label, in training and at test time, so the test set needs it; `image`: the router sees only the image, and the label is used only in training for alpha_k and the MI loss) |
 | `scp.*` | only for `method: SCP` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the label of the score), `ratio` (channels pruned per round = `int(ratio * 512)`), `rounds` (prune rounds; `train.epochs` must be a multiple), `temperature` (T of the score), `score_batch` (images per score batch), `stage1`, `stage1_ckpt` (as for GIM) |
 
 Configs:
@@ -326,6 +328,14 @@ Configs:
     buffer in the checkpoint). If that last batch is small, its group ratio can be far
     from the split's.
   - The paper uses VGG-11 for ISIC 2019, but the official code has only a MoE ResNet18.
+- `configs/isic2019/fairmoe_{sex,age}_imgrouter_{paper,lesion8020}.yaml`: the same as the
+  FairMoE configs above, with `fairmoe.router_input: image`. The router input is only the
+  global mean of the layer input (Linear(C, 128)); the paper writes the router score as
+  s_k(x). The group label is used only in training: for alpha_k and for the MI loss, which
+  trains the router to split the groups from the image alone. At test time `predict` gives
+  the model a group of zeros, so the prediction cannot use the label. Reason (2026-11-18
+  audit): with the label as router input, the model learns an age-specific class prior,
+  which raised the age TPR gaps above the class-sampler baseline.
 
 ## References
 

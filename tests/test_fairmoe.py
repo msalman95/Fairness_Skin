@@ -14,7 +14,8 @@ from scripts import methods as M
 from scripts.models import MoEConv, MoEResNet18, build_backbone, moe_mi_loss
 
 NUM_CLASSES = 8
-CONFIGS = ["fairmoe_sex_paper", "fairmoe_sex_lesion8020", "fairmoe_age_paper", "fairmoe_age_lesion8020"]
+CONFIGS = [f"fairmoe_{a}{v}_{sp}" for a in ("sex", "age") for v in ("", "_imgrouter")
+           for sp in ("paper", "lesion8020")]
 
 
 def raw(path):
@@ -22,10 +23,10 @@ def raw(path):
         return yaml.safe_load(f)
 
 
-def small_net(seed=0):
+def small_net(seed=0, use_group=True):
     torch.manual_seed(seed)
     net = build_backbone("resnet18", NUM_CLASSES, pretrained=False)
-    return net, MoEResNet18(copy.deepcopy(net))
+    return net, MoEResNet18(copy.deepcopy(net), use_group=use_group)
 
 
 # ---------------- config ----------------
@@ -33,8 +34,10 @@ def small_net(seed=0):
 def test_config_is_classsampler_baseline_plus_fairmoe(path):
     """Only name, method and the fairmoe section differ from the class-sampler baseline."""
     cfg = C.load_config(f"configs/isic2019/{path}.yaml")
-    attr, split = path.split("_")[1:]
-    assert cfg["fairmoe"] == {"attr": attr, "mi_weight": 0.01}
+    parts = path.split("_")
+    attr, split = parts[1], parts[-1]
+    router_input = "image" if "imgrouter" in parts else "image+group"
+    assert cfg["fairmoe"] == {"attr": attr, "mi_weight": 0.01, "router_input": router_input}
     ours, base = raw(path), raw(f"baseline_classsampler_{split}")
     for c in (ours, base):
         for k in ("name", "method", "fairmoe"):
@@ -45,6 +48,7 @@ def test_config_is_classsampler_baseline_plus_fairmoe(path):
 @pytest.mark.parametrize("change, msg", [
     (("attr", "skin"), "fairmoe.attr"),
     (("mi_weight", -1.0), "mi_weight"),
+    (("router_input", "group"), "router_input"),
 ])
 def test_config_errors(change, msg):
     cfg = raw("fairmoe_sex_paper")
@@ -215,3 +219,64 @@ def test_train_one_epoch_and_evaluate():
     assert "age/worst_group_BAcc" in m
     for k, v in net.state_dict().items():
         assert torch.equal(v, state[k]), k
+
+
+# ---------------- image-only router (fairmoe.router_input: image) ----------------
+def test_image_only_router_has_no_group_input():
+    _, with_g = small_net(use_group=True)
+    _, img = small_net(use_group=False)
+    for a, b in zip(with_g.moe_convs, img.moe_convs):
+        assert a.router[0].in_features == b.router[0].in_features + 1
+    # image+group keeps the old state dict (old checkpoints still load)
+    assert {k: v.shape for k, v in with_g.state_dict().items()} == \
+           {k: v.shape for k, v in MoEResNet18(build_backbone("resnet18", NUM_CLASSES, pretrained=False)).state_dict().items()}
+
+
+def test_image_only_router_ignores_the_group_in_eval_but_uses_it_in_training():
+    _, moe = small_net(use_group=False)
+    x = torch.randn(4, 3, 112, 112)
+    moe.eval()
+    with torch.no_grad():
+        a = moe(x, torch.tensor([0, 0, 1, 1]))
+        assert torch.equal(a, moe(x, torch.tensor([1, 1, 1, 0])))
+    moe.train()
+    moe(x, torch.tensor([0, 1, 1, 1]))                        # alpha_k and MI use the group
+    assert torch.allclose(moe.moe_convs[0].alpha_k, 1.0 / (torch.tensor([1.0, 3.0]) + 1e-6))
+    assert moe.mi_loss().requires_grad
+
+
+def test_image_only_router_weights():
+    torch.manual_seed(0)
+    conv = torch.nn.Conv2d(4, 6, 3, padding=1, bias=False)
+    m = MoEConv(conv, use_group=False).eval()
+    m.alpha_k = torch.tensor([1.0, 3.0])
+    x = torch.randn(3, 4, 5, 5)
+    m(x, torch.tensor([0, 1, 1]))
+    s = m.router(x.mean(dim=(2, 3))) * torch.tensor([1.0, 3.0])
+    assert torch.allclose(m.weights, s / (s.sum(1, keepdim=True) + 1e-6))
+
+
+def test_image_only_method_predict_does_not_use_the_label():
+    cfg, method, net = method_and_net("fairmoe_age_imgrouter_paper")
+    assert not net.use_group and not method.use_group
+    net.eval()
+    b = batch()
+    with torch.no_grad():
+        a = method.predict(net, b)
+        assert torch.equal(a, method.predict(net, dict(b, age_binary=1 - b["age_binary"])))
+    net.train()                                               # training: real labels for alpha_k / MI
+    b2 = dict(b, age_binary=torch.tensor([0, 0, 0, 0, 0, 1]))
+    loss, extra = method.loss(method.train_logits(net, b2), b2)
+    assert torch.allclose(net.moe_convs[0].alpha_k, 1.0 / (torch.tensor([5.0, 1.0]) + 1e-6))
+    loss.backward()
+    assert net.moe_convs[0].router[0].weight.grad is not None
+
+
+def test_image_only_train_one_epoch_and_evaluate():
+    import train as T
+    cfg, method, net = method_and_net("fairmoe_age_imgrouter_paper")
+    opt = torch.optim.Adam(net.parameters(), lr=1e-4)
+    tr = T.train_one_epoch(net, fake_loader(), opt, method, 0, "cpu")
+    assert list(tr) == ["loss", "ce", "mi"]
+    m, _ = E.evaluate(net, fake_loader(), cfg, torch.device("cpu"), predict=method.predict)
+    assert "age/EqOpp1_abs" in m
