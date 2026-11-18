@@ -270,12 +270,17 @@ def build_gim(arch: str, num_classes: int, num_groups: int = 2):
 # with the train router (group label as input) also at test time, as the authors said
 # (the official test router is never trained), and at test time nothing is updated
 # (alpha_k keeps its value from the last train batch). Module names follow torchvision.
+# Variant use_group=False (fairmoe.router_input: image): the router sees only the image
+# features (paper Eq. 2 writes the score as s_k(x)); the group label is used only in
+# training, for alpha_k and the MI loss, so no label is needed at test time.
 
 class MoEConv(nn.Module):
     """n_experts copies of `conv`, mixed per image by a router.
 
     Router (official router_train): global mean of the input (C values) + the group
     label as one more input -> Linear(C+1, 128) -> ReLU -> Linear(128, n) -> softmax.
+    use_group=False: the router input is the global mean only (Linear(C, 128)); the group
+    is still used in train mode for alpha_k and the MI loss, and is not used in eval mode.
     The router scores are multiplied by alpha_k = 1 / (images of group k in the batch)
     and normalized to sum 1: the expert weights. Output = sum_k weight_k * expert_k(x).
     In train mode, alpha_k is computed again from each batch (official code) and the MI
@@ -285,9 +290,10 @@ class MoEConv(nn.Module):
     from `conv` (official: the experts differ at step 0). Expert k is the expert of group k.
     """
 
-    def __init__(self, conv, n_experts=2, router_hidden=128):
+    def __init__(self, conv, n_experts=2, router_hidden=128, use_group=True):
         super().__init__()
         self.n_experts = n_experts
+        self.use_group = use_group
         self.experts = nn.ModuleList()
         for _ in range(n_experts):
             e = nn.Conv2d(conv.in_channels, conv.out_channels, conv.kernel_size,
@@ -295,7 +301,7 @@ class MoEConv(nn.Module):
             e.weight.data.copy_(conv.weight.data)
             self.experts.append(e)
         self.router = nn.Sequential(
-            nn.Linear(conv.in_channels + 1, router_hidden), nn.ReLU(),
+            nn.Linear(conv.in_channels + int(use_group), router_hidden), nn.ReLU(),
             nn.Linear(router_hidden, n_experts), nn.Softmax(dim=1))
         self.register_buffer("alpha_k", torch.ones(n_experts))
         self.register_buffer("group_counts", torch.zeros(n_experts))
@@ -303,7 +309,10 @@ class MoEConv(nn.Module):
         self.weights = None                                        # (B, n) of the last forward
 
     def forward(self, x, group):
-        scores = self.router(torch.cat([x.mean(dim=(2, 3)), group.view(-1, 1).to(x.dtype)], dim=1))
+        feat = x.mean(dim=(2, 3))
+        if self.use_group:
+            feat = torch.cat([feat, group.view(-1, 1).to(x.dtype)], dim=1)
+        scores = self.router(feat)
         if self.training:
             for k in range(self.n_experts):
                 self.group_counts[k] = (group == k).sum()
@@ -329,12 +338,12 @@ class MoEBasicBlock(nn.Module):
     """torchvision BasicBlock with conv1 and conv2 as MoEConv layers (official
     MoEResidualBlock). BNs and the downsample (1x1 conv + BN) are shared."""
 
-    def __init__(self, block, n_experts=2):
+    def __init__(self, block, n_experts=2, use_group=True):
         super().__init__()
-        self.conv1 = MoEConv(block.conv1, n_experts)
+        self.conv1 = MoEConv(block.conv1, n_experts, use_group=use_group)
         self.bn1 = block.bn1
         self.relu = nn.ReLU(inplace=True)
-        self.conv2 = MoEConv(block.conv2, n_experts)
+        self.conv2 = MoEConv(block.conv2, n_experts, use_group=use_group)
         self.bn2 = block.bn2
         self.downsample = block.downsample
 
@@ -349,14 +358,15 @@ class MoEResNet18(nn.Module):
     """ResNet18 whose 16 block convs are MoEConv layers (official MoEResNet18). The stem,
     the downsample convs and fc are as in ResNet18. forward(x, group) -> logits;
     group: (B,) ints in [0, n_experts). After a train forward, mi_loss() is the sum of
-    the MI losses of all MoE layers."""
+    the MI losses of all MoE layers. use_group=False: image-only routers (see MoEConv)."""
 
-    def __init__(self, net, n_experts=2):
+    def __init__(self, net, n_experts=2, use_group=True):
         super().__init__()
         self.n_experts = n_experts
+        self.use_group = use_group
         self.conv1, self.bn1, self.relu, self.maxpool = net.conv1, net.bn1, net.relu, net.maxpool
         for i in range(1, 5):                                      # keys layerN.M.*
-            setattr(self, f"layer{i}", nn.ModuleList(MoEBasicBlock(b, n_experts) for b in getattr(net, f"layer{i}")))
+            setattr(self, f"layer{i}", nn.ModuleList(MoEBasicBlock(b, n_experts, use_group) for b in getattr(net, f"layer{i}")))
         self.avgpool, self.fc = net.avgpool, net.fc
         self.moe_convs = [m for m in self.modules() if isinstance(m, MoEConv)]
 
@@ -373,10 +383,13 @@ class MoEResNet18(nn.Module):
         return sum(m.mi for m in self.moe_convs)
 
 
-def build_fairmoe(arch: str, num_classes: int, n_experts: int = 2, pretrained: bool = True):
+def build_fairmoe(arch: str, num_classes: int, n_experts: int = 2, pretrained: bool = True,
+                  use_group: bool = True):
     """FairMoE model. arch: 'resnet18' only (the official code has no MoE VGG).
     pretrained=True: each expert gets the ImageNet conv weight; stem, BNs, downsample from
-    ImageNet; fc is a fresh Linear(512, num_classes). Routers start at default init."""
+    ImageNet; fc is a fresh Linear(512, num_classes). Routers start at default init.
+    use_group: True -> the routers take the group label (official router_train);
+    False -> image-only routers (fairmoe.router_input: image)."""
     if arch.lower() != "resnet18":
         raise ValueError(f"FairMoE: unknown arch '{arch}' (expected resnet18)")
-    return MoEResNet18(build_backbone(arch, num_classes, pretrained=pretrained), n_experts)
+    return MoEResNet18(build_backbone(arch, num_classes, pretrained=pretrained), n_experts, use_group)
