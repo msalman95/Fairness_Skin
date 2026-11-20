@@ -9,6 +9,12 @@ import torch.nn.functional as F
 import pandas as pd
 
 class DynamicWeightedCrossEntropy(torch.nn.Module):
+    '''
+    DWCE of DAL (Mohammad et al., BMVC 2026, arXiv 2611.24597; github.com/msalman95/DAL losses.py).
+    Class weights from the class counts of this batch: w_c = B / (n_c * C), 0 for a class not in
+    the batch; PyTorch weighted mean. B and C cancel in that mean, so the loss is the mean, over the
+    classes in the batch, of the mean CE of each class.
+    '''
     def __init__(self, num_classes):
         super(DynamicWeightedCrossEntropy, self).__init__()
         self.num_classes = num_classes

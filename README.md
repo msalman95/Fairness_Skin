@@ -74,6 +74,9 @@ Done:
       every block conv, with the train router (group label as input) also at test time.
 - [x] FairMoE image-only router variant (`fairmoe.router_input: image`): no group label at
       test time; kept next to the label-input version for comparison.
+- [x] DAL (Mohammad et al., BMVC 2026, arXiv 2611.24597; class imbalance, no group label,
+      lesion split only): ArcFace model with a batch-adaptive margin per class (BAAM) and the
+      dynamically weighted CE (`loss.name: dwce`), with our training settings.
 
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
@@ -158,11 +161,12 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `data.split` | `paper` (60/20/20: val, test, hold_out_test_set) or `lesion8020` (80/20 by lesion: val, hold_out_test_set as the test set) |
 | `select` | axis -> group, e.g. `{sex: Male, age: Young}`. Each axis gets `best_<axis>` (best val BAcc of that group). Only these axes are logged. |
 | `sampler` | `none`, `class` (inverse class frequency) or `group` (inverse frequency of `sampler_attr`) |
-| `loss.*` | `name`: `ce` (cross-entropy) or `cb` (class-balanced CE, Cui et al. 2019; not for FairAdaBN); `beta`: beta of the class weights, only in configs with `name: cb` |
+| `loss.*` | `name`: `ce` (cross-entropy), `cb` (class-balanced CE, Cui et al. 2019; not for FairAdaBN) or `dwce` (DAL's dynamically weighted CE: class weights B / (n_c * C) from the counts of each batch; not for FairAdaBN or ACT); `beta`: beta of the class weights, only in configs with `name: cb` |
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step` with `step_size` and `gamma`, or `none`: constant lr) |
 | `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
 | `arcface.*` | only for `method: ArcFace` and `OTCFA`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head) |
+| `dal.*` | only for `method: DAL`: `s` (logit scale), `m_min`, `m_max` (margin of the most frequent and of the rarest class in each batch, radians; BAAM: min-max of log(1 + 1/n_c) over the classes in the batch), `embedding_dim`, `dropout` (of the head) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
 | `gim.*` | only for `method: GIM` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the axis whose groups get their own mask), `ratio` (masked channels per group = `int(ratio * 512)`), `stage1` (run name of the stage 1 model, same split), `stage1_ckpt` (`last` or a `best_*` checkpoint of that run; the seed is the seed of this run) |
 | `otcfa.*` | only for `method: OTCFA`: `attrs` (list of axes; the group is their joint value, e.g. `[sex, age]` -> 4 groups), `lam` (weight of the counterfactual loss; 0 = ArcFace + CB), `kappa` (shrinkage of a cell to its class prior, in images), `eps` (ridge on each cell covariance), `cov` (`diag`, `mean` or `full`; or `shared`, `pooled_mean`, `pooled_full`, `random_shift`, with `shift_kappa` (shrinkage of a class shift toward t, in images) and their own keys, see below), `min_cell` (fewer train images: the cell is not a source or a target), `null_map` (shuffle the groups inside each class: the null control), `warmup` (first epoch with the term) |
@@ -336,6 +340,16 @@ Configs:
   the model a group of zeros, so the prediction cannot use the label. Reason (2026-11-18
   audit): with the label as router input, the model learns an age-specific class prior,
   which raised the age TPR gaps above the class-sampler baseline.
+- `configs/isic2019/dal_lesion8020.yaml`: DAL (ref. 11), with the settings of
+  `arcface_cb_lesion8020.yaml` (Adam, 200 epochs, batch 256, no sampler), not the settings of
+  the DAL repo (SGD, 30 epochs with 5 frozen, batch 128, 224 px without augmentation). It uses
+  no group label: it is a class-imbalance comparison, like ArcFace + CB. Changes from
+  `arcface_cb_lesion8020.yaml`: the margin of each image is BAAM's (from the class counts of its
+  batch, in [`m_min`, `m_max`] = [0, 0.2], the DAL repo values; `s` 4.0), the loss is DWCE
+  (the mean, over the classes in the batch, of the mean CE of each class), and the head dropout
+  is 0.4. No sampler: with a class sampler the batches are near balanced, so BAAM and DWCE
+  have almost no effect. Test time: s * cos(theta), no margin. The log has `train/margin`
+  (mean BAAM margin of the batch).
 
 ## References
 
@@ -362,3 +376,5 @@ Configs:
 10. Xu, Duan, Liu, Li, Jiang, Lemmon, Jin, Shi. Incorporating Rather Than Eliminating:
     Achieving Fairness for Skin Disease Diagnosis Through Group-Specific Experts. MICCAI 2025.
     arXiv 2506.17787. Code: https://github.com/Gracellgg/FairMoE
+11. Mohammad, Kasım, Günther. DAL: Dynamic Angular Loss for Imbalanced Medical Image
+    Classification. BMVC 2026. arXiv 2611.24597. Code: https://github.com/msalman95/DAL
