@@ -484,3 +484,292 @@ def test_ckpt_sets():
     assert sets[3][1] == {"best_bacc_avg_val": "Balanced_accuracy"}
     paper = C.load_config("configs/isic2019/arcface_cb_paper.yaml")
     assert E.ckpt_sets(paper) == [("val", E.select_keys(paper))]                 # paper split: unchanged
+
+
+# ---------------- StyleMix (stylemix section of OT-CFA shared / pooled) ----------------
+
+import numpy as np
+
+SM_CONFIGS = ["otcfa_shared_cb_stylemix_cross_lesion8020", "otcfa_shared_cb_stylemix_same_lesion8020",
+              "otcfa_shared_cb_stylemix_cross_l23_lesion8020", "arcface_cb_stylemix_cross_lesion8020"]
+
+
+def sm_df(y, age, src, lesion=None):
+    """train_df with image, class_id, age_binary and lesion_id '<src>_<lesion>' ('' src -> no lesion_id)."""
+    n = len(y)
+    lesion = np.arange(n) if lesion is None else lesion
+    lid = [f"{s}_{l:07d}" if s else None for s, l in zip(src, lesion)]
+    return pd.DataFrame({"image": [f"IM{i}" for i in range(n)], "class_id": y, "age_binary": age, "lesion_id": lid})
+
+
+def toy_mixer(N=400, C_=64, partner="cross", p=1.0, seed=0, layers=("layer2",)):
+    rng = np.random.default_rng(seed)
+    y = rng.integers(0, 8, N); age = rng.integers(0, 2, N)
+    src = rng.choice(["HAM", "BCN", "MSK4", ""], N, p=[.4, .3, .2, .1])
+    df = sm_df(y, age, src, lesion=rng.integers(0, N // 2, N))        # some lesions have 2+ images
+    m = M.StyleMixer(layers, df, p=p, alpha=0.1, partner=partner, seed=1)
+    stats = {L: torch.randn(N, 2 * C_, generator=torch.Generator().manual_seed(seed)) * 0.3 for L in layers}
+    m.build_bank(stats, y, age)
+    return m, df, stats
+
+
+def test_data_sources():
+    assert M.data_sources(["HAM_0000118", "BCN_0003925", "MSK4_0011169", None, "", " HAM_1 "]) == \
+        ["HAM", "BCN", "MSK4", "", "", "HAM"]
+
+
+@pytest.mark.parametrize("partner", ["cross", "same"])
+def test_stylemix_pools(partner):
+    m, df, _ = toy_mixer(partner=partner)
+    rows = np.arange(len(df))
+    use, has = m.draw(df["image"], df["class_id"], df["age_binary"])
+    _, idx, _, r = m.draws
+    i, u = idx.numpy(), use
+    y, age, src, les = df["class_id"].to_numpy(), df["age_binary"].to_numpy(), m.source, m.lesion
+    assert (r.numpy() == rows).all() and u.any()
+    assert (y[i[u]] == y[u]).all() and (src[i[u]] == src[u]).all()
+    want = 1 - age[u] if partner == "cross" else age[u]
+    assert (age[i[u]] == want).all()
+    assert (les[i[u]] != les[u]).all() and (i[u] != rows[u]).all()     # never the same lesion or image
+    assert not has[src < 0].any() and not (src[i[u]] < 0).any()         # unknown source: never mixed or partner
+    assert np.array_equal(u, has)                                       # p = 1: every image with a partner
+
+
+def test_stylemix_p0_no_change_and_no_torch_rng():
+    m, df, _ = toy_mixer(p=0.0)
+    x = torch.rand(6, 64, 8, 8)
+    state = torch.random.get_rng_state()
+    use, _ = m.draw(df["image"][:6], df["class_id"][:6], df["age_binary"][:6])
+    out = m.hook("layer2")(torch.nn.Identity().train(), None, x)
+    assert not use.any() and out is None and torch.equal(state, torch.random.get_rng_state())
+
+
+def test_stylemix_full_swap_and_eval():
+    m, df, stats = toy_mixer()
+    x = torch.rand(5, 64, 8, 8)
+    m.draws = (torch.ones(5, dtype=torch.bool), torch.arange(5), torch.zeros(5), torch.arange(5))   # lam = 0
+    out = m.hook("layer2")(torch.nn.Identity().train(), None, x)
+    assert torch.allclose(M.layer_stats(out), stats["layer2"][:5], atol=1e-4)
+    assert m.hook("layer2")(torch.nn.Identity().eval(), None, x) is None
+    m.draws = (torch.ones(5, dtype=torch.bool), torch.arange(5), torch.ones(5), torch.arange(5))    # lam = 1
+    assert torch.allclose(m.hook("layer2")(torch.nn.Identity().train(), None, x), x, atol=1e-5)
+
+
+def test_stylemix_gradient_blocked():
+    m, df, stats = toy_mixer(C_=4)
+    x = torch.rand(2, 4, 5, 5, requires_grad=True)
+    m.draws = (torch.tensor([True, False]), torch.tensor([3, 0]), torch.tensor([0.3, 1.0]), torch.tensor([0, 1]))
+    m.hook("layer2")(torch.nn.Identity().train(), None, x).sum().backward()
+    sd = (x.detach().var((2, 3)) + M.STYLE_EPS).sqrt()
+    expect = (0.3 * sd[0] + 0.7 * stats["layer2"][3, 4:].exp()) / sd[0]
+    assert torch.allclose(x.grad[0], expect[:, None, None].expand(4, 5, 5), atol=1e-5)
+    assert torch.allclose(x.grad[1], torch.ones_like(x.grad[1]))
+
+
+def test_stylemix_two_layers_one_reference_and_clear():
+    import torchvision
+    net = torchvision.models.resnet18(weights=None); net.fc = torch.nn.Identity()
+    imgs = torch.randn(4, 3, 64, 64)
+    net.eval(); st = {}
+    hs = [getattr(net, L).register_forward_hook(lambda mod, i, o, L=L: st.__setitem__(L, M.layer_stats(o).detach()))
+          for L in ("layer2", "layer3")]
+    with torch.no_grad():
+        net(imgs)
+    for h in hs:
+        h.remove()
+    df = sm_df(np.array([0, 0, 1, 1]), np.array([0, 1, 0, 1]), ["HAM"] * 4)
+    m = M.StyleMixer(["layer2", "layer3"], df, p=1.0, seed=2)
+    m.build_bank(st, df["class_id"], df["age_binary"])
+    hs = [getattr(net, L).register_forward_hook(m.hook(L)) for L in m.layers]
+    net.train()
+    m.draw(df["image"], df["class_id"], df["age_binary"])
+    use, idx, lam, _ = m.draws
+    assert use.all() and idx.tolist() == [1, 0, 3, 2]
+    seen = []
+    hs.append(net.layer3.register_forward_hook(lambda mod, i, o: seen.append(None if m.draws is None else m.draws[1].clone())))
+    out = net(imgs); m.clear(); out2 = net(imgs)
+    for h in hs:
+        h.remove()
+    assert torch.equal(seen[0], idx) and seen[1] is None and not torch.allclose(out, out2)
+
+
+def test_stylemix_configs():
+    base = raw("otcfa_shared_cb_lesion8020")
+    for name in SM_CONFIGS:
+        r = raw(name)
+        sm = r.pop("stylemix")
+        assert set(sm) == {"layers", "p", "alpha", "partner"}
+        r["name"], r["otcfa"]["lam"] = base["name"], r["otcfa"]["lam"]
+        lam = r["otcfa"].pop("lam"); b = copy.deepcopy(base); b["otcfa"].pop("lam")
+        assert r == b                                    # B's settings, plus stylemix (C: otcfa.lam 0)
+        assert lam == (0.0 if name.startswith("arcface") else 1.0)
+        C.load_config(f"configs/isic2019/{name}.yaml")
+
+
+@pytest.mark.parametrize("change, msg", [
+    ({"stylemix.partner": "any"}, "stylemix.partner"), ({"stylemix.layers": "[layer5]"}, "stylemix.layers"),
+    ({"stylemix.layers": "[]"}, "stylemix.layers"), ({"stylemix.p": "1.5"}, "stylemix.p"),
+    ({"stylemix.alpha": "0"}, "stylemix.alpha"), ({"model.arch": "vgg11_bn"}, "resnet18"),
+    ({"otcfa.attrs": "[sex, age]"}, "one axis")])
+def test_stylemix_config_errors(change, msg):
+    with pytest.raises(ValueError, match=msg):
+        C.load_config("configs/isic2019/otcfa_shared_cb_stylemix_cross_lesion8020.yaml", [f"{k}={v}" for k, v in change.items()])
+
+
+def test_stylemix_section_only_where_allowed(tmp_path):
+    r = raw("otcfa_shared_cb_stylemix_cross_lesion8020")
+    for change in ({"method": "ArcFace", "otcfa": None}, {"otcfa": {**r["otcfa"], "cov": "diag", "kappa": 10.0,
+                   "eps": 0.01, "min_cell": 10, "null_map": False}}):
+        bad = {k: v for k, v in {**r, **change}.items() if v is not None}
+        p = tmp_path / "bad.yaml"; p.write_text(yaml.safe_dump(bad))
+        with pytest.raises(ValueError):
+            C.load_config(str(p))
+    r["stylemix"] = None                                 # null = off: the same as OT-CFA shared
+    p = tmp_path / "null.yaml"; p.write_text(yaml.safe_dump(r))
+    cfg = C.load_config(str(p))
+    assert "stylemix" not in cfg and C.stylemix_tag(cfg) == ""
+
+
+def sm_loader(n_batches=3, bs=16, seed=0):
+    batches = shift_loader(n_batches, bs, seed)
+    for k, b in enumerate(batches):
+        b["image_id"] = [f"IM{k * bs + i}" for i in range(bs)]
+    return batches
+
+
+def sm_setup(sets=(), seed=0, warmup=1, name="otcfa_shared_cb_stylemix_cross_lesion8020"):
+    cfg = C.load_config(f"configs/isic2019/{name}.yaml", ["device=cpu", f"otcfa.warmup={warmup}", *sets])
+    loader = sm_loader()
+    y = torch.cat([b["class_id"] for b in loader]).numpy()
+    age = torch.cat([b["age_binary"] for b in loader]).numpy()
+    df = sm_df(y, age, ["HAM", "BCN"] * (len(y) // 2))
+    torch.manual_seed(seed)
+    net = E.build_model(cfg, pretrained=False)
+    method = get_method(cfg, "cpu", df)
+    loaders = {"train": loader, "train_eval": sm_loader(), "train_df": df}
+    method.prepare(net, loaders, None)
+    return cfg, net, method, loaders
+
+
+def run_epochs(method, net, loaders, tmp_path, epochs):
+    """Train-free run of the hooks: per epoch, start_epoch, the loss of each batch, end_epoch."""
+    losses = []
+    for epoch in range(epochs):
+        method.start_epoch(net, loaders, str(tmp_path), epoch)
+        net.train()
+        for batch in loaders["train"]:
+            loss, extra = method.loss(method.train_logits(net, batch), batch)
+            losses.append((loss.detach(), {k: v for k, v in extra.items() if k != "mix"}))
+        method.end_epoch(net, loaders, str(tmp_path), epoch)
+    return losses
+
+
+def test_stylemix_off_and_p0_are_exactly_otcfa_shared(tmp_path):
+    """No section, and p 0: the same losses and the same torch RNG stream as OT-CFA shared, also in the
+    epochs with a bank (warmup 1: bank from the end of epoch 0, mixing from epoch 1)."""
+    res = []
+    for kind in ("plain", "p0"):
+        if kind == "plain":
+            cfg = shift_cfg("shared", "otcfa.warmup=1")
+            _, _, _, loaders = sm_setup()
+            torch.manual_seed(0)
+            net = E.build_model(cfg, pretrained=False)
+            method = get_method(cfg, "cpu", loaders["train_df"])
+        else:
+            cfg, net, method, loaders = sm_setup(["stylemix.p=0"])
+            assert method.mixer is not None
+        (tmp_path / kind).mkdir()
+        torch.manual_seed(7)
+        losses = run_epochs(method, net, loaders, tmp_path / kind, 3)
+        res.append((losses, torch.rand(3)))
+        if kind == "p0":
+            assert method.mixer.ready
+    (l1, r1), (l2, r2) = res
+    assert torch.equal(r1, r2)
+    for (a, ea), (b, eb) in zip(l1, l2):
+        assert torch.equal(a, b) and all(torch.equal(ea[k], eb[k]) for k in ea)
+
+
+def test_stylemix_mixes_from_warmup_and_logs(tmp_path):
+    cfg, net, method, loaders = sm_setup(["stylemix.p=1"])
+    method.start_epoch(net, loaders, str(tmp_path), 0)
+    net.train()
+    batch = loaders["train"][0]
+    _, extra = method.loss(method.train_logits(net, batch), batch)
+    assert extra["mix"] == 0                                         # epoch 0: no bank yet
+    method.end_epoch(net, loaders, str(tmp_path), 0)
+    assert method.mixer.ready and set(method.mixer.bank) == {"layer2"}
+    assert method.mixer.bank["layer2"].shape == (48, 256)            # resnet18 layer2: 128 channels
+    method.start_epoch(net, loaders, str(tmp_path), 1)
+    net.train()
+    torch.manual_seed(3)
+    loss, extra = method.loss(method.train_logits(net, batch), batch)
+    assert extra["mix"] > 0 and method.mixer.draws is None           # draws cleared after the forward
+    torch.manual_seed(3)
+    with M.PreNorm(net) as store:
+        net(batch["image"], batch["class_id"])                       # no draws: no mixing
+    real = method.criterion(net.arcface(F.normalize(store["h"], dim=1), batch["class_id"]), batch["class_id"])
+    assert not torch.allclose(real, extra["real"])
+    method.end_epoch(net, loaders, str(tmp_path), 1)
+    info = json.loads(open(tmp_path / "stylemix_seed42.txt").readline())
+    assert info["epoch"] == 1 and info["active"] and 0 < info["mixed_share"] <= 1
+    assert len(info["mixed_share_per_class"]) == NUM_CLASSES and info["flip_mixed"] is not None
+    assert info["gap_bank_batch"]["layer2"] > 0
+    assert info["bank"]["layer2"]["spread"] > 0 and info["bank"]["layer2"]["group_diff"] is not None
+
+
+def test_stylemix_eval_untouched(tmp_path):
+    cfg, net, method, loaders = sm_setup(["stylemix.p=1"])
+    run_epochs(method, net, loaders, tmp_path, 2)
+    batch = loaders["train"][0]
+    net.eval()
+    with torch.no_grad():
+        plain = method.predict(net, batch)
+        avg = method.predict_avg(net, batch)
+        method.mixer.draw(batch["image_id"], batch["class_id"], batch["age_binary"])   # draws set, eval mode
+        assert torch.equal(method.predict(net, batch), plain) and torch.equal(method.predict_avg(net, batch), avg)
+    method.mixer.clear()
+    assert get_method(cfg, "cpu").mixer is None                       # test.py: no train_df -> no mixer
+
+
+def test_stylemix_train_and_test_run(tmp_path, monkeypatch):
+    cfg = C.load_config("configs/isic2019/otcfa_shared_cb_stylemix_same_lesion8020.yaml",
+                        ["device=cpu", f"output_root={tmp_path}", "train.epochs=3", "train.batch_size=16",
+                         "otcfa.warmup=1", "model.pretrained=false"])
+    data = [dict(r, image_id=f"IM{i}") for i, r in enumerate(fake_data())]
+    train_df = sm_df(np.array([r["class_id"] for r in data]), np.array([r["age_binary"] for r in data]),
+                     ["HAM"] * 48, lesion=np.arange(48) % 24)
+    loader = lambda: torch.utils.data.DataLoader(data, batch_size=16)
+
+    class ValData(list):
+        df = pd.DataFrame({"lesion_id": [f"L{i % 16}" for i in range(48)],
+                           "class_id": [r["class_id"] for r in data],
+                           "sex_binary": [r["sex_binary"] for r in data],
+                           "age_binary": [r["age_binary"] for r in data]})
+    fake = {"train": loader(), "train_eval": loader(), "val": torch.utils.data.DataLoader(ValData(data), batch_size=16),
+            "hold_out_test_set": loader(), "train_df": train_df}
+    monkeypatch.setattr(E, "build_loaders", lambda c, train_eval=False: fake)
+    monkeypatch.setattr(C, "from_args", lambda args: copy.deepcopy(cfg))
+    monkeypatch.setattr(sys, "argv", ["train.py", "--config", "x"])
+    T.main()
+    out = C.out_dir(cfg)
+    assert out.endswith("age_shared_lam1_w1_sm-layer2_same_p0.5_a0.1")
+    log = [json.loads(line) for line in open(os.path.join(out, "log_seed42.txt"))]
+    assert log[0]["train/mix"] == 0 and all(r["train/mix"] > 0 for r in log[1:])
+    assert log[0]["stylemix_partner"] == "same" and log[0]["stylemix_layers"] == "layer2"
+    sm_log = [json.loads(l) for l in open(os.path.join(out, "stylemix_seed42.txt"))]
+    assert [s["epoch"] for s in sm_log] == [1, 2]
+    ck = torch.load(os.path.join(out, "best_bacc_avg_seed42.pth"))
+    assert not any("stylemix" in k or "bank" in k for k in ck)     # nothing new in the checkpoint
+
+    # the checkpoint loads into the plain OT-CFA shared model (no new parameters)
+    plain = shift_cfg("shared", "otcfa.warmup=1")
+    net = E.build_model(plain, pretrained=False)
+    net.load_state_dict(ck["model"])
+    m = get_method(plain, "cpu"); m.load_ckpt(ck)
+    assert m.avg_ready()
+    monkeypatch.setattr(sys, "argv", ["test.py", "--config", "x", "--ckpt", "last"])
+    TE.main()
+    rows = [json.loads(l) for l in open(os.path.join(out, "test_seed42.txt"))]
+    plain_rows = [r for r in rows if r["eval_split"] == "hold_out_test_set"]
+    assert plain_rows[0]["Accuracy"] == log[-1]["hold_out_test_set/Accuracy"]

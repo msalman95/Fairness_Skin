@@ -70,6 +70,9 @@ Done:
 - [x] OT-CFA shared / pooled maps (age): one within-class age shift shared by the classes
       (or per-class shifts shrunk toward it, plus one OT map between pooled covariances),
       with a random-direction control; plain and averaged (group-aware) predictors.
+- [x] OT-CFA shared + StyleMix (age): within-class style mixing at resnet18 layer2 with a
+      partner of the same class and data source from the other age group (training only), with a
+      same-age-group control.
 - [x] FairMoE (Xu et al., MICCAI 2025) with ResNet18: one expert per sex or age group in
       every block conv, with the train router (group label as input) also at test time.
 - [x] FairMoE image-only router variant (`fairmoe.router_input: image`): no group label at
@@ -292,6 +295,20 @@ Configs:
     `--set otcfa.*` sweep does not overwrite other runs (same `--set` for `test.py`). Log
     and test rows have `otcfa_*` fields. Each run writes the last statistics to
     `otcfa_stats_seed*.pt`.
+
+- `configs/isic2019/otcfa_shared_cb_stylemix_{cross,same,cross_l23}_lesion8020.yaml` and
+  `arcface_cb_stylemix_cross_lesion8020.yaml`: OT-CFA shared (the settings of
+  `otcfa_shared_cb_lesion8020.yaml`) plus the optional `stylemix` section (StyleMix section of
+  `scripts/methods.py`): `layers` (resnet18 stages, e.g. `[layer2]`), `p` (share of the images with a
+  partner that are mixed, per image), `alpha` (lam ~ Beta(alpha, alpha)), `partner` (`cross`: other
+  age group; `same`: same age group, the control). The partner has the same class and data source
+  (lesion_id text before the first `_`), never the same lesion; images with no lesion_id are never
+  mixed and never a partner. The partner statistics come from a bank filled in the end-of-epoch
+  statistics pass (eval mode), so mixing starts at `otcfa.warmup`. No section (or `stylemix: null`)
+  = exactly OT-CFA. Nothing changes at test time or in the checkpoint. `stylemix_seed*.txt` has, per
+  epoch, the mixed shares (per class), the no-partner shares, the train flip rates of mixed and
+  unmixed rows, and |mu_bank - mu_batch| against the bank spread and the age-group difference.
+  The `arcface_cb_stylemix` config is run C (`otcfa.lam: 0`: no shifted-feature term).
 
 - `configs/isic2019/otcfa_{pooled_full,shared,random_shift,pooled_mean}_cb_lesion8020.yaml`:
   OT-CFA with shared / pooled maps on age (one file per run; formulas in the OT-CFA section of
