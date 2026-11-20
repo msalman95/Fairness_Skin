@@ -21,6 +21,8 @@ image+group), or by the image only (router_input: image; the label is then used 
 ACT (adversarial cell transport) adds a robust loss on whole (class, group) cells moved by their
 worst-case shift; it needs no extra data pass (its cell statistics come from the train batches).
 CellMargin (baseline for ACT) gives each (class, group) cell its own ArcFace margin.
+DAL (class imbalance, no group label) gives each class an ArcFace margin from the class counts of the
+batch (BAAM); its configs use loss.name: dwce.
 """
 import json
 import math
@@ -32,16 +34,19 @@ import torch.nn.functional as F
 
 from scripts import config as C
 from scripts import fairadabn as FA
-from scripts.loss import ClassBalancedCELoss
+from scripts.loss import ClassBalancedCELoss, DynamicWeightedCrossEntropy
 from scripts.metrics import DEMO_PRESETS, demos_for_dataset
-from scripts.models import ArcHead
+from scripts.models import ArcHead, baam_margins
 
 
 def build_criterion(cfg, train_df):
-    """ce -> plain cross-entropy; cb -> class-balanced CE with the class counts of the train split."""
+    """ce -> plain cross-entropy; cb -> class-balanced CE with the class counts of the train split;
+    dwce -> DAL's dynamically weighted CE (class weights from the counts of each batch)."""
     loss = cfg["loss"]
     if loss["name"] == "ce":
         return nn.CrossEntropyLoss()
+    if loss["name"] == "dwce":
+        return DynamicWeightedCrossEntropy(cfg["data"]["num_classes"])
     counts = train_df.class_id.value_counts().reindex(range(cfg["data"]["num_classes"]), fill_value=0)
     criterion = ClassBalancedCELoss(counts.tolist(), beta=loss["beta"])
     print(f"class-balanced CE (beta {loss['beta']}): train images per class {counts.tolist()}, "
@@ -1075,6 +1080,33 @@ class CellMargin(ArcFace):
         margin = torch.zeros_like(cos).scatter_(1, y[:, None], m[:, None].to(cos.dtype))
         return (cos.acos() + margin).clamp(arc.eps, math.pi - arc.eps).cos() * arc.s
 
+# ---------------- DAL ----------------
+# Paper: Mohammad, Kasim, Guenther, "DAL: Dynamic Angular Loss for Imbalanced Medical Image
+# Classification", BMVC 2026 (arXiv 2611.24597). Code: github.com/msalman95/DAL.
+# DAL = BAAM (models.baam_margins: one margin per class from the class counts of the batch) + DWCE
+# (loss.name: dwce). No group label. Model = ArcFaceModel; test time: s * cos(theta), no margin.
+
+class DAL(ArcFace):
+    """ArcFace with the BAAM margin of DAL in place of the fixed arcface.m. predict is ArcFace's."""
+
+    def describe(self):
+        d = self.cfg["dal"]
+        return f" | BAAM margins in [{d['m_min']:g}, {d['m_max']:g}], s {d['s']:g}"
+
+    def train_logits(self, net, batch):
+        y = batch["class_id"].to(self.device)
+        d, arc = self.cfg["dal"], net.arcface
+        cos = arc.cosine(net.embed(batch["image"].to(self.device)))
+        m = baam_margins(y, cos.shape[1], d["m_min"], d["m_max"])
+        self._margin = m.mean()
+        margin = torch.zeros_like(cos).scatter_(1, y[:, None], m[:, None].to(cos.dtype))
+        return (cos.acos() + margin).clamp(arc.eps, math.pi - arc.eps).cos() * arc.s
+
+    def loss(self, logits, batch):
+        loss, extras = super().loss(logits, batch)
+        return loss, {**extras, "margin": self._margin}
+
+
 # ---------------- FairMoE ----------------
 # Paper: Xu et al., "Incorporating Rather Than Eliminating: Achieving Fairness for Skin
 # Disease Diagnosis Through Group-Specific Experts", MICCAI 2025 (arXiv 2506.17787).
@@ -1117,7 +1149,7 @@ class FairMoE(Method):
 
 
 METHODS = {"Vanilla": Method, "ArcFace": ArcFace, "FairAdaBN": FairAdaBN, "GIM": GIM, "SCP": SCP,
-           "OTCFA": OTCFA, "FairMoE": FairMoE, "ACT": ACT, "CellMargin": CellMargin}
+           "OTCFA": OTCFA, "FairMoE": FairMoE, "ACT": ACT, "CellMargin": CellMargin, "DAL": DAL}
 
 
 def get_method(cfg, device, train_df=None):

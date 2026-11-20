@@ -73,6 +73,10 @@ def build_model(cfg, pretrained=None):
         return build_fairmoe(m["arch"], cfg["data"]["num_classes"],
                              n_experts=len(DEMO_PRESETS[cfg["fairmoe"]["attr"]]), pretrained=pretrained,
                              use_group=cfg["fairmoe"]["router_input"] == "image+group")
+    if cfg["method"] == "DAL":                      # ArcFace model; the margin comes from the batch (BAAM)
+        a = cfg["dal"]
+        return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],
+                             s=a["s"], m=0.0, dropout=a["dropout"], pretrained=pretrained)
     if cfg["method"] in ("ArcFace", "OTCFA", "ACT", "CellMargin"):   # same model
         a = cfg["arcface"]
         return build_arcface(m["arch"], cfg["data"]["num_classes"], embedding_dim=a["embedding_dim"],

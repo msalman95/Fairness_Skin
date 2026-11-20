@@ -224,6 +224,29 @@ def build_arcface(arch: str, num_classes: int, embedding_dim: int = 128, s: floa
     return ArcFaceModel(bb, num_classes, embedding_dim, s=s, m=m)
 
 
+# ---------------- DAL: batch-adaptive angular margin (BAAM) ----------------
+# Paper: Mohammad, Kasim, Guenther, "DAL: Dynamic Angular Loss for Imbalanced Medical Image
+# Classification", BMVC 2026 (arXiv 2611.24597). Code: github.com/msalman95/DAL (scripts/models.py,
+# BAAM._per_sample_margins). The DAL model is ArcFaceModel; only the train margin changes.
+
+@torch.no_grad()
+def baam_margins(labels, num_classes, m_min=0.0, m_max=0.2):
+    """Margin of each image from the class counts of this batch (classes in the batch only):
+        w_c = log(1 + 1/n_c),  t_c = (w_c - min w) / (max w - min w),  m_c = m_min + t_c * (m_max - m_min)
+    The rarest class of the batch gets m_max, the most frequent m_min. All counts equal -> m_min.
+    -> (B,) float margins, m_{y_i} for each image."""
+    uniq, cnt = torch.unique(labels, return_counts=True)
+    w = torch.log1p(1.0 / (cnt.float() + 1e-12))
+    denom = w.max() - w.min()
+    if denom < 1e-12:
+        m = torch.full_like(w, m_min)
+    else:
+        m = m_min + (w - w.min()) / (denom + 1e-12) * (m_max - m_min)
+    m_class = torch.full((num_classes,), m_min, device=labels.device, dtype=torch.float32)
+    m_class[uniq] = m
+    return m_class[labels]
+
+
 # ---------------- GIM: group channel masks ----------------
 # Paper: "Group-Conditioned Representation Modulation for Fair Skin Disease Diagnosis".
 # Reference code: github.com/Gracellgg/Group-Interference-Marking (ResNetMask in

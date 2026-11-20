@@ -45,6 +45,8 @@ METHOD_SCHEMA = {
     # ArcFace head with one margin per (class, group) cell (baseline for ACT).
     "CellMargin": {"arcface": {"s": None, "m": None, "embedding_dim": None, "dropout": None},
                    "cellmargin": {"attrs": None, "m_max": None}},
+    # ArcFace model with DAL's batch-adaptive margin (no arcface.m: the margin comes from the batch).
+    "DAL": {"dal": {"s": None, "m_min": None, "m_max": None, "embedding_dim": None, "dropout": None}},
 }
 FAIRMOE_ROUTER_INPUTS = ("image+group", "image")   # router input: image features + group label, or image only
 ACT_DIRECTIONS = ("adv", "competitor", "random")
@@ -64,7 +66,7 @@ STAGE1_SECTION = {"GIM": "gim", "SCP": "scp"}
 SAMPLERS = ("none", "class", "group")
 SPD_MODES = ("hard", "soft", "off")
 # Loss name -> its extra keys in the loss section (only the loss that uses a key has it).
-LOSS_SCHEMA = {"ce": {}, "cb": {"beta": None}}
+LOSS_SCHEMA = {"ce": {}, "cb": {"beta": None}, "dwce": {}}
 # Scheduler name -> its extra keys in train.scheduler (none: constant lr).
 SCHEDULER_SCHEMA = {"step": {"step_size": None, "gamma": None}, "none": {}}
 GIM_CHANNELS = 512                                # resnet18 layer4 (GIM and SCP)
@@ -223,6 +225,8 @@ def validate(cfg):
             if attr not in demos:
                 raise ValueError(f"{sec}.attrs: '{attr}' not in {list(demos)}")
     if cfg["method"] == "ACT":
+        if loss["name"] == "dwce":
+            raise ValueError("ACT's robust loss needs fixed class weights per row: set loss.name: ce or cb")
         a = cfg["act"]
         a["lam"], a["rho"], a["eta"] = float(a["lam"]), float(a["rho"]), float(a["eta"])
         if a["lam"] < 0 or a["rho"] < 0 or a["eta"] < 0:
@@ -238,6 +242,16 @@ def validate(cfg):
         c["m_max"] = float(c["m_max"])
         if not 0 <= c["m_max"] < 1.5:
             raise ValueError(f"cellmargin.m_max must be in [0, 1.5) radians, got {c['m_max']}")
+    if cfg["method"] == "DAL":
+        a = cfg["dal"]
+        for k in ("s", "m_min", "m_max", "dropout"):
+            a[k] = float(a[k])
+        if a["s"] <= 0:
+            raise ValueError(f"dal.s must be > 0, got {a['s']}")
+        if not 0.0 <= a["m_min"] <= a["m_max"] < 1.5:
+            raise ValueError(f"dal: need 0 <= m_min <= m_max < 1.5 radians, got {a['m_min']}, {a['m_max']}")
+        if not 0.0 <= a["dropout"] < 1.0:
+            raise ValueError(f"dal.dropout must be in [0, 1), got {a['dropout']}")
     if cfg["method"] == "FairMoE":
         f = cfg["fairmoe"]
         if f["attr"] not in demos:

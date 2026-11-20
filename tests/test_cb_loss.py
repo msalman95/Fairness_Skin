@@ -2,6 +2,7 @@
 Run: python -m pytest tests/test_cb_loss.py
 """
 import glob
+import os
 
 import numpy as np
 import pandas as pd
@@ -77,9 +78,12 @@ def test_cb_configs_differ_only_in_name_sampler_loss(split):
 
 
 def test_all_configs_validate_and_only_cb_configs_use_cb():
+    """*_cb_* configs use cb, the DAL configs (dal_*) use dwce, all others ce."""
     for path in glob.glob("configs/isic2019/*.yaml"):
         cfg = C.load_config(path)
-        assert cfg["loss"]["name"] == ("cb" if "_cb_" in path else "ce"), path
+        name = os.path.basename(path)
+        want = "cb" if "_cb_" in path else "dwce" if name.startswith("dal_") else "ce"
+        assert cfg["loss"]["name"] == want, path
 
 
 @pytest.mark.parametrize("name, change, msg", [
@@ -89,6 +93,7 @@ def test_all_configs_validate_and_only_cb_configs_use_cb():
     ("arcface_cb_paper", lambda c: c["loss"].pop("beta"), "missing keys"),
     ("arcface_paper", lambda c: c["loss"].update(beta=0.9999), "unknown keys"),
     ("fairadabn_sex_paper", lambda c: c["loss"].update(name="cb", beta=0.9999), "FairAdaBN"),
+    ("fairadabn_sex_paper", lambda c: c["loss"].update(name="dwce"), "FairAdaBN"),
 ])
 def test_loss_config_errors(name, change, msg):
     cfg = raw(name)

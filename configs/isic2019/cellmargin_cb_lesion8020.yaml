@@ -29,7 +29,7 @@ arcface:
   s: 4.0                       # logit scale (ArcFace paper: 64)
   m: 0.1                       # additive angular margin on the true class, radians (ArcFace paper: 0.5)
   embedding_dim: 256
-  dropout: 0.2
+  dropout: 0.4
 
 # One margin per (class, group) cell (CellMargin section of scripts/methods.py), LDAM-style from the train counts:
 # m = m_max * (n_min / n_cell) ** (1/4), in place of arcface.m (which stays for rows with an unknown group).
