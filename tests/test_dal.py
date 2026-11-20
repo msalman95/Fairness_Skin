@@ -85,11 +85,11 @@ def setup(seed=0):
 # ---------------- config ----------------
 
 def test_config_is_arcface_cb_with_dal_head_and_dwce():
-    """Same settings as arcface_cb_lesion8020 except the head section (dal), dropout 0.4 and loss dwce."""
+    """Same settings as arcface_cb_lesion8020 except the head section (dal) and loss dwce."""
     ours, base = raw("dal_lesion8020"), raw("arcface_cb_lesion8020")
     dal, arc = ours.pop("dal"), base.pop("arcface")
     assert dal == {"s": 4.0, "m_min": 0.0, "m_max": 0.2, "embedding_dim": 256, "dropout": 0.4}
-    assert arc["embedding_dim"] == dal["embedding_dim"] and arc["s"] == dal["s"]
+    assert all(arc[k] == dal[k] for k in ("s", "embedding_dim", "dropout"))
     assert ours.pop("loss") == {"name": "dwce"}
     base.pop("loss")
     assert ours.pop("name") == "dal_lesion8020" and ours.pop("method") == "DAL"

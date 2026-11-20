@@ -41,7 +41,7 @@ def fake_loader(n_batches=2, bs=6, seed=0):
 def test_config_is_classsampler_baseline_plus_arcface(path):
     """Only name, method and the arcface section differ from the class-sampler baseline."""
     cfg = C.load_config(f"configs/isic2019/{path}.yaml")
-    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 256, "dropout": 0.2}
+    assert cfg["arcface"] == {"s": 4.0, "m": 0.1, "embedding_dim": 256, "dropout": 0.4}
     base = raw(path.replace("arcface", "baseline_classsampler"))
     ours = raw(path)
     assert ours.pop("arcface") and ours.pop("name") == path and ours.pop("method") == "ArcFace"

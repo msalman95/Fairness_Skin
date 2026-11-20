@@ -197,7 +197,7 @@ Configs:
     init, as the released code does. `copy_bn: true` copies the ImageNet BN into each group.
 - `configs/isic2019/arcface_{paper,lesion8020}.yaml`: ArcFace with the settings of the
   class-sampler baselines. They run with `train.py` and `test.py`. Notes on ArcFace:
-  - The last Linear of the backbone becomes a head: Dropout (0.2) -> Linear (to 128) ->
+  - The last Linear of the backbone becomes a head: Dropout (0.4) -> Linear (to 256) ->
     BatchNorm1d -> L2-norm. The logits are `s * cos(theta)` to one normalized weight
     vector per class.
   - Train: the true class gets the angular margin, `s * cos(theta + m)`; loss = CE.
@@ -346,8 +346,7 @@ Configs:
   no group label: it is a class-imbalance comparison, like ArcFace + CB. Changes from
   `arcface_cb_lesion8020.yaml`: the margin of each image is BAAM's (from the class counts of its
   batch, in [`m_min`, `m_max`] = [0, 0.2], the DAL repo values; `s` 4.0), the loss is DWCE
-  (the mean, over the classes in the batch, of the mean CE of each class), and the head dropout
-  is 0.4. No sampler: with a class sampler the batches are near balanced, so BAAM and DWCE
+  (the mean, over the classes in the batch, of the mean CE of each class). No sampler: with a class sampler the batches are near balanced, so BAAM and DWCE
   have almost no effect. Test time: s * cos(theta), no margin. The log has `train/margin`
   (mean BAAM margin of the batch).
 

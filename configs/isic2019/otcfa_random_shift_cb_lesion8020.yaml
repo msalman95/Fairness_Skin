@@ -32,7 +32,7 @@ arcface:
   s: 4.0                       # logit scale (ArcFace paper: 64)
   m: 0.1                       # additive angular margin on the true class, radians (ArcFace paper: 0.5)
   embedding_dim: 256
-  dropout: 0.2
+  dropout: 0.4
 
 # OT-CFA term, shared / pooled maps (OT-CFA section of scripts/methods.py).
 otcfa:
