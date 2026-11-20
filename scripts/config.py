@@ -61,6 +61,11 @@ OTCFA_COV_KEYS = {
     "pooled_mean": {"shift_kappa": None},
     "pooled_full": {"shift_kappa": None, "eps": None},
 }
+# Optional section of OTCFA (shared / pooled options): StyleMix (StyleMix section of scripts/methods.py).
+# Absent -> off (exactly OT-CFA). Mixing starts at otcfa.warmup (first epoch with a bank).
+STYLEMIX_SCHEMA = {"layers": None, "p": None, "alpha": None, "partner": None}
+STYLEMIX_LAYERS = ("layer1", "layer2", "layer3", "layer4")
+STYLEMIX_PARTNERS = ("cross", "same")        # partner from the other group, or the same group (control)
 # Methods that start from a trained run (stage 1) -> their config section.
 STAGE1_SECTION = {"GIM": "gim", "SCP": "scp"}
 SAMPLERS = ("none", "class", "group")
@@ -111,6 +116,10 @@ def validate(cfg):
         if cov not in OTCFA_COV:
             raise ValueError(f"otcfa.cov must be one of {OTCFA_COV}, got {cov!r}")
         schema["otcfa"] = {**METHOD_SCHEMA["OTCFA"]["otcfa"], **OTCFA_COV_KEYS[cov]}
+        if "stylemix" in cfg and cfg["stylemix"] is None:
+            del cfg["stylemix"]                       # stylemix: null = off, the same as no section
+        if "stylemix" in cfg:
+            schema["stylemix"] = STYLEMIX_SCHEMA
     _check_keys(cfg, schema)
     d = cfg["data"]
     demos = demos_for_dataset(d["dataset"])       # also stops on an unknown dataset
@@ -215,6 +224,8 @@ def validate(cfg):
         if not isinstance(o["warmup"], int) or isinstance(o["warmup"], bool) or not low <= o["warmup"] < cfg["train"]["epochs"]:
             raise ValueError(f"otcfa.warmup must be an integer in [{low}, train.epochs) for cov {o['cov']}, "
                              f"got {o['warmup']!r}")
+    if "stylemix" in cfg:
+        _validate_stylemix(cfg, demos)
     for method, sec in (("ACT", "act"), ("CellMargin", "cellmargin")):
         if cfg["method"] != method:
             continue
@@ -281,6 +292,26 @@ def load_config(path, overrides=()):
     return validate(cfg)
 
 
+def _validate_stylemix(cfg, demos):
+    sm, o = cfg["stylemix"], cfg["otcfa"]
+    if o["cov"] not in OTCFA_SHIFT_COV:
+        raise ValueError(f"stylemix needs an otcfa.cov with an end-of-epoch pass {OTCFA_SHIFT_COV}, got {o['cov']!r}")
+    if len(o["attrs"]) != 1:
+        raise ValueError(f"stylemix needs one axis in otcfa.attrs (two groups), got {o['attrs']}")
+    if cfg["model"]["arch"] != "resnet18":
+        raise ValueError(f"stylemix needs model.arch resnet18, got {cfg['model']['arch']!r}")
+    L = sm["layers"]
+    if not isinstance(L, list) or not L or len(set(L)) != len(L) or any(x not in STYLEMIX_LAYERS for x in L):
+        raise ValueError(f"stylemix.layers must be a non-empty list of different names in {STYLEMIX_LAYERS}, got {L!r}")
+    sm["p"], sm["alpha"] = float(sm["p"]), float(sm["alpha"])
+    if not 0.0 <= sm["p"] <= 1.0:
+        raise ValueError(f"stylemix.p must be in [0, 1], got {sm['p']}")
+    if sm["alpha"] <= 0:
+        raise ValueError(f"stylemix.alpha must be > 0, got {sm['alpha']}")
+    if sm["partner"] not in STYLEMIX_PARTNERS:
+        raise ValueError(f"stylemix.partner must be one of {STYLEMIX_PARTNERS}, got {sm['partner']!r}")
+
+
 def out_dir(cfg):
     """<output_root>/<dataset>/<split>/<name>/; GIM and SCP add stage1_<stage1_ckpt>/, so
     runs from different stage 1 checkpoints do not overwrite each other. OT-CFA adds otcfa_tag(cfg)/
@@ -314,9 +345,17 @@ def otcfa_tag(cfg):
     if o["cov"] in OTCFA_SHIFT_COV:
         return (f"{'+'.join(o['attrs'])}_{o['cov']}_lam{o['lam']:g}"
                 + (f"_sk{o['shift_kappa']:g}" if "shift_kappa" in o else "")
-                + (f"_eps{o['eps']:g}" if "eps" in o else "") + f"_w{o['warmup']}")
+                + (f"_eps{o['eps']:g}" if "eps" in o else "") + f"_w{o['warmup']}" + stylemix_tag(cfg))
     return (f"{'+'.join(o['attrs'])}_{o['cov']}_lam{o['lam']:g}_k{o['kappa']:g}_eps{o['eps']:g}"
             f"_min{o['min_cell']}_w{o['warmup']}" + ("_null" if o["null_map"] else ""))
+
+
+def stylemix_tag(cfg):
+    """'' without stylemix, else e.g. _sm-layer2_cross_p0.5_a0.1."""
+    sm = cfg.get("stylemix")
+    if not sm:
+        return ""
+    return f"_sm-{'+'.join(sm['layers'])}_{sm['partner']}_p{sm['p']:g}_a{sm['alpha']:g}"
 
 
 def demos(cfg):

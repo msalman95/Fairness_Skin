@@ -28,6 +28,8 @@ import json
 import math
 import os
 
+import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -674,6 +676,159 @@ def averaged_cosine(h, g, W, st, cov, num_groups):
     return out
 
 
+# ---- StyleMix: within-class style mixing between the groups of otcfa.attrs (training only) ----
+# Option of OT-CFA shared / pooled (config section stylemix; absent = off). At each layer in
+# stylemix.layers (resnet18 backbone.layer1..layer4), for a selected train image i:
+#   mu_i, sd_i = per-channel spatial mean and std of the layer output (gradients blocked)
+#   r          = a train image of the same class and the same data source, from the other group
+#                (stylemix.partner: cross) or the same group (same: control); never the same lesion
+#   lam ~ Beta(alpha, alpha);  mu_mix = lam mu_i + (1 - lam) mu_r;  sd_mix = lam sd_i + (1 - lam) sd_r
+#   out_i' = sd_mix (out_i - mu_i) / sd_i + mu_mix
+# mu_r, sd_r come from the bank: [mean, log std] of every train image, collected in the end-of-epoch
+# statistics pass of OT-CFA (eval mode, eval transform). Selection: Bernoulli(p), and only if the image
+# has a known source and a partner pool. The same r and lam are used at every mixing layer of a forward.
+# Source = the lesion_id text before the first "_" (e.g. HAM, BCN); no lesion_id -> unknown source:
+# never mixed and never a partner. The mixer has its own numpy RNG (never the torch RNG). Not used at
+# test time (eval mode or no draws: no change), and nothing is saved in the checkpoint.
+# Reference: MixStyle (Zhou et al., ICLR 2021) mixes mu and sigma the same way; its p is per batch,
+# here per image.
+
+STYLE_EPS = 1e-5
+STYLE_LAYERS = ("layer1", "layer2", "layer3", "layer4")
+
+
+def layer_stats(out):
+    """Per-channel [mean, log std] of a (B, C, H, W) layer output -> (B, 2C)."""
+    return torch.cat([out.mean((2, 3)), 0.5 * torch.log(out.var((2, 3)) + STYLE_EPS)], 1)
+
+
+def data_sources(lesion_ids):
+    """Source of each row: the lesion_id text before the first "_"; "" for a missing lesion_id."""
+    lid = pd.Series(list(lesion_ids), dtype="string").str.strip()
+    return lid.str.split("_", n=1).str[0].fillna("").tolist()
+
+
+class StyleMixer:
+    """Bank, partner draws and forward hooks of StyleMix (section above).
+    train_df: the train split (image, class_id, lesion_id), in the row order of the train_eval loader."""
+
+    def __init__(self, layers, train_df, p=0.5, alpha=0.1, partner="cross", seed=0):
+        self.layers, self.p, self.alpha, self.partner = tuple(layers), p, alpha, partner
+        self.rng = np.random.default_rng(seed)
+        for col in ("image", "lesion_id"):
+            if col not in train_df.columns:
+                raise ValueError(f"stylemix needs the column '{col}' in the train split")
+        self.row = {str(im): i for i, im in enumerate(train_df["image"])}
+        src = data_sources(train_df["lesion_id"])
+        names = sorted({s for s in src if s})
+        self.source_names = names
+        self.source = np.array([names.index(s) if s else -1 for s in src])
+        self.lesion = pd.factorize(train_df["lesion_id"].astype("string").fillna(""))[0]
+        self.y = train_df["class_id"].to_numpy()
+        self.bank = self.pools = self.draws = None
+        self.gap_info = None                       # bank diagnostics (build_bank)
+        self._gap = {L: [0.0, 0] for L in self.layers}
+
+    @property
+    def ready(self):
+        return self.bank is not None
+
+    def build_bank(self, stats, y, g):
+        """stats: {layer: (N, 2C)}; y, g: (N,) class and group of the train rows (train_df order)."""
+        y, g = np.asarray(y), np.asarray(g)
+        if len(y) != len(self.source) or not (y == self.y).all():
+            raise RuntimeError("stylemix: the statistics pass is not in the train_df row order")
+        self.bank = {L: s.float() for L, s in stats.items()}
+        self.g = g
+        keys = {}
+        for i, k in enumerate(zip(y.tolist(), g.tolist(), self.source.tolist())):
+            if k[1] >= 0 and k[2] >= 0:
+                keys.setdefault(k, []).append(i)
+        self.pools = {k: np.asarray(v) for k, v in keys.items()}
+        self.gap_info = {L: self._bank_spread(self.bank[L], y, g) for L in self.layers}
+
+    def _bank_spread(self, s, y, g):
+        """Mean over channels of: the std of mu over the images (spread), and the harmonic-weighted
+        mean over (class, source) cells of |mu_group0 - mu_group1| (group difference)."""
+        mu = s[:, : s.shape[1] // 2].double()
+        num, den = torch.zeros(mu.shape[1], dtype=torch.float64), 0.0
+        for c in np.unique(y):
+            for src in np.unique(self.source[self.source >= 0]):
+                cell = (y == c) & (self.source == src)
+                a, b = cell & (g == 0), cell & (g == 1)
+                na, nb = int(a.sum()), int(b.sum())
+                if na and nb:
+                    w = na * nb / (na + nb)
+                    num += w * (mu[torch.as_tensor(a)].mean(0) - mu[torch.as_tensor(b)].mean(0)).abs()
+                    den += w
+        return {"spread": round(mu.std(0).mean().item(), 5),
+                "group_diff": round((num / den).mean().item(), 5) if den else None}
+
+    def candidates(self, i, y, g):
+        """Bank rows that can be the partner of train row i (class y, group g); None if no pool."""
+        if g < 0 or self.source[i] < 0:
+            return None
+        pool = self.pools.get((int(y), int(1 - g if self.partner == "cross" else g), int(self.source[i])))
+        if pool is None:
+            return None
+        pool = pool[self.lesion[pool] != self.lesion[i]]          # never the same lesion (or image)
+        return pool if len(pool) else None
+
+    def draw(self, image_ids, y, g):
+        """Choose who is mixed in this batch, with which bank row, and lam."""
+        y, g = (np.asarray(v.cpu() if torch.is_tensor(v) else v) for v in (y, g))
+        rows = np.array([self.row[str(im)] for im in image_ids])
+        B = len(y)
+        idx = np.full(B, -1)
+        for k in range(B):
+            pool = self.candidates(rows[k], y[k], g[k])
+            if pool is not None:
+                idx[k] = pool[self.rng.integers(len(pool))]
+        use = (self.rng.random(B) < self.p) & (idx >= 0)
+        lam = np.where(use, self.rng.beta(self.alpha, self.alpha, B), 1.0)
+        self.draws = (torch.as_tensor(use), torch.as_tensor(np.maximum(idx, 0)),
+                      torch.as_tensor(lam, dtype=torch.float32), torch.as_tensor(rows))
+        return use, idx >= 0
+
+    def clear(self):
+        self.draws = None
+
+    def pop_gap(self):
+        """Mean over channels and images of |mu_bank - mu_batch| (own image, unmixed, train mode) per
+        layer since the last call."""
+        out = {L: (round(s / n, 5) if n else None) for L, (s, n) in self._gap.items()}
+        self._gap = {L: [0.0, 0] for L in self.layers}
+        return out
+
+    def hook(self, layer):
+        def fn(module, inp, out):
+            if not module.training or self.draws is None:
+                return None
+            use, idx, lam, rows = (d.to(out.device) for d in self.draws)
+            mu = out.mean((2, 3), keepdim=True).detach()
+            bank = self.bank[layer].to(out.device)
+            nch = bank.shape[1] // 2
+            gap = (mu[:, :, 0, 0].float() - bank[rows, :nch]).abs().mean()
+            self._gap[layer][0] += gap.item() * len(rows); self._gap[layer][1] += len(rows)
+            if not bool(use.any()):
+                return None
+            sd = (out.var((2, 3), keepdim=True) + STYLE_EPS).sqrt().detach()
+            ref = bank[idx]
+            mu_r, sd_r = ref[:, :nch, None, None].to(out.dtype), ref[:, nch:, None, None].exp().to(out.dtype)
+            l = lam[:, None, None, None].to(out.dtype)
+            mixed = (l * sd + (1 - l) * sd_r) * (out - mu) / sd + (l * mu + (1 - l) * mu_r)
+            return torch.where(use[:, None, None, None], mixed, out)
+        return fn
+
+
+def backbone_layer(net, name):
+    """net.backbone.<name> (resnet18 stage)."""
+    m = getattr(net.backbone, name, None)
+    if m is None:
+        raise ValueError(f"stylemix: the model has no backbone.{name} (stylemix needs resnet18)")
+    return m
+
+
 class OTCFA(ArcFace):
     """ArcFace + loss.name, plus lam * the same loss on counterfactual features: the
     pre-norm feature h of each image of class y and group a, moved to every other group b of
@@ -687,7 +842,9 @@ class OTCFA(ArcFace):
     shifts shrunk toward it (+ one OT map between pooled covariances), fit at the END of each epoch
     from epoch warmup - 1 on (see the section above). predict is ArcFace's (no group); predict_avg is
     the averaged predictor (needs the group), from epoch warmup on. The statistics are saved in every
-    checkpoint (ckpt_extra), and test.py loads them (load_ckpt)."""
+    checkpoint (ckpt_extra), and test.py loads them (load_ckpt).
+    Optional section stylemix (shared / pooled options): StyleMix (section above), training only; its
+    bank is filled in end_epoch, its hooks are registered in prepare (train.py only)."""
 
     needs_train_eval = True
 
@@ -705,6 +862,12 @@ class OTCFA(ArcFace):
         self.st, self.st_epoch, self.epoch = None, None, 0   # shared / pooled statistics (end_epoch)
         self._t_prev, self._r = None, None
         self._flip = None                             # train flip rate of the last batch
+        self.mixer, self._mix = None, None            # StyleMix (stylemix section; training only)
+        sm = cfg.get("stylemix")
+        if sm and train_df is not None:               # test.py gives no train_df: no mixer at test time
+            self.mixer = StyleMixer(sm["layers"], train_df, p=sm["p"], alpha=sm["alpha"],
+                                    partner=sm["partner"], seed=[cfg["seed"], 1])
+            self._reset_mix_counts()
 
     def describe(self):
         o = self.cfg["otcfa"]
@@ -713,10 +876,63 @@ class OTCFA(ArcFace):
                     + (f", shift_kappa {o['shift_kappa']}" if "shift_kappa" in o else "")
                     + (f", eps {o['eps']}" if "eps" in o else "")
                     + f", from epoch {o['warmup']} (statistics at the end of each epoch from {o['warmup'] - 1});"
-                    " averaged predictor logged as <split>_avg")
+                    " averaged predictor logged as <split>_avg" + self._describe_mix())
         return (f" | OT-CFA on {'x'.join(o['attrs'])} ({self.G} groups), lam {o['lam']}, kappa {o['kappa']}, "
                 f"cov {o['cov']}, min_cell {o['min_cell']}, from epoch {o['warmup']}"
                 + (", NULL map (groups shuffled in each class)" if o["null_map"] else ""))
+
+    def _describe_mix(self):
+        sm = self.cfg.get("stylemix")
+        if not sm:
+            return ""
+        return (f" | StyleMix at {'+'.join(sm['layers'])}, partner {sm['partner']} (same class and source), "
+                f"p {sm['p']}, alpha {sm['alpha']}, from epoch {self.cfg['otcfa']['warmup']}")
+
+    def _reset_mix_counts(self):
+        K = self.cfg["data"]["num_classes"]
+        self._counts = {k: np.zeros(K, dtype=np.int64) for k in ("seen", "partner", "mixed")}
+        self._flips = {k: [0.0, 0] for k in ("mixed", "unmixed")}
+
+    def prepare(self, net, loaders, out):
+        """StyleMix: register the mixing hooks (they act only in train mode with draws set)."""
+        if self.mixer is not None:
+            for L in self.mixer.layers:
+                backbone_layer(net, L).register_forward_hook(self.mixer.hook(L))
+            n = len(self.mixer.source)
+            unknown = int((self.mixer.source < 0).sum())
+            df = loaders["train_df"]
+            src, cnt = np.unique(data_sources(df["lesion_id"]), return_counts=True)
+            print(f"StyleMix: train sources {dict(zip(src.tolist(), cnt.tolist()))}"
+                  f" ('' = no lesion_id: never mixed, never a partner; {unknown} of {n} = {unknown / n:.1%})")
+            if unknown:
+                cells = df[self.mixer.source < 0].groupby(["class_id", self.cols[0]]).size()
+                top = cells.idxmax(), int(cells.max())
+                if unknown / n > 0.10 or top[1] / unknown > 0.5:
+                    print(f"WARNING StyleMix: {unknown / n:.1%} of train has no source; the largest (class, "
+                          f"{self.cols[0]}) cell {top[0]} holds {top[1] / unknown:.0%} of them. These images "
+                          "get no style mixing.")
+
+    def _mix_active(self):
+        return self.mixer is not None and self.mixer.ready and self.epoch >= self.cfg["otcfa"]["warmup"]
+
+    def _write_mix_log(self, out, epoch):
+        """One JSON line per epoch: shares of the train images with a partner and mixed (per class),
+        flip rates of the mixed and unmixed rows, and the bank / batch statistics gap."""
+        c, f = self._counts, self._flips
+        seen = np.maximum(c["seen"], 1)
+        info = {"epoch": epoch, "active": bool(c["seen"].sum()),
+                "mixed_share": round(float(c["mixed"].sum() / max(c["seen"].sum(), 1)), 4),
+                "mixed_share_per_class": np.round(c["mixed"] / seen, 4).tolist(),
+                "no_partner_share_per_class": np.round(1 - c["partner"] / seen, 4).tolist(),
+                "flip_mixed": round(f["mixed"][0] / f["mixed"][1], 4) if f["mixed"][1] else None,
+                "flip_unmixed": round(f["unmixed"][0] / f["unmixed"][1], 4) if f["unmixed"][1] else None,
+                "gap_bank_batch": self.mixer.pop_gap(),
+                "bank": self.mixer.gap_info}          # bank used in this epoch: spread, group_diff per layer
+        self._reset_mix_counts()
+        if out is not None:
+            with open(os.path.join(out, f"stylemix_seed{self.cfg['seed']}.txt"), "a") as fh:
+                fh.write(json.dumps(info) + "\n")
+        return info
 
     def start_epoch(self, net, loaders, out, epoch):
         self.epoch = epoch
@@ -745,9 +961,26 @@ class OTCFA(ArcFace):
         o = self.cfg["otcfa"]
         if not self.shift or epoch < o["warmup"] - 1:
             return
+        if self.mixer is not None and epoch >= o["warmup"]:
+            info = self._write_mix_log(out, epoch)
+            print(f"StyleMix (epoch {epoch}): mixed share {info['mixed_share']}, flip mixed / unmixed "
+                  f"{info['flip_mixed']} / {info['flip_unmixed']}, |mu_bank - mu_batch| {info['gap_bank_batch']}, "
+                  f"bank {info['bank']}")
         dev = torch.device(self.device)
-        with torch.random.fork_rng(devices=[dev] if dev.type == "cuda" else []):   # same RNG stream as ArcFace
-            h, y, g = pre_norm_features(net, loaders["train_eval"], self.cols, self.sizes, dev)
+        sinks, handles = {}, []
+        if self.mixer is not None:                        # StyleMix bank: layer statistics in the same pass
+            for L in self.mixer.layers:
+                sinks[L] = []
+                handles.append(backbone_layer(net, L).register_forward_hook(
+                    lambda m, i, o_, s=sinks[L]: s.append(layer_stats(o_).float().cpu())))
+        try:
+            with torch.random.fork_rng(devices=[dev] if dev.type == "cuda" else []):   # same RNG stream as ArcFace
+                h, y, g = pre_norm_features(net, loaders["train_eval"], self.cols, self.sizes, dev)
+        finally:
+            for hd in handles:
+                hd.remove()
+        if self.mixer is not None:
+            self.mixer.build_bank({L: torch.cat(v) for L, v in sinks.items()}, y.cpu().numpy(), g.cpu().numpy())
         st = shift_stats(h, y, g, self.cfg["data"]["num_classes"], self.G, o["cov"],
                          o.get("shift_kappa"), o.get("eps"))
         if o["cov"] == "random_shift":
@@ -796,8 +1029,20 @@ class OTCFA(ArcFace):
 
     def train_logits(self, net, batch):
         y = batch["class_id"].to(self.device)
-        with PreNorm(net) as store:
-            logits = net(batch["image"].to(self.device), y)
+        self._mix = None
+        if self._mix_active():                            # StyleMix: the hooks mix inside this forward
+            use, has = self.mixer.draw(batch["image_id"], batch["class_id"],
+                                       group_ids(batch, self.cols, self.sizes))
+            yc = batch["class_id"].numpy()
+            for k, v in (("seen", np.ones_like(use)), ("partner", has), ("mixed", use)):
+                np.add.at(self._counts[k], yc, v.astype(np.int64))
+            self._mix = torch.as_tensor(use)
+        try:
+            with PreNorm(net) as store:
+                logits = net(batch["image"].to(self.device), y)
+        finally:
+            if self.mixer is not None:
+                self.mixer.clear()
         self._cf = None
         g = None
         if self.mu is not None:
@@ -815,7 +1060,12 @@ class OTCFA(ArcFace):
                     cos = net.arcface.cosine
                     p_real = cos(F.normalize(h[rows], dim=1)).argmax(1)
                     p_cf = cos(F.normalize(hc, dim=1)).argmax(1)
-                    self._flip = (p_real != p_cf).float().mean()
+                    flips = (p_real != p_cf).float()
+                    self._flip = flips.mean()
+                    if self._mix is not None:             # StyleMix: flip rates of mixed / unmixed rows
+                        m = self._mix.to(flips.device)[rows]
+                        for k, sel in (("mixed", m), ("unmixed", ~m)):
+                            self._flips[k][0] += flips[sel].sum().item(); self._flips[k][1] += int(sel.sum())
         return logits
 
     def loss(self, logits, batch):
@@ -824,12 +1074,19 @@ class OTCFA(ArcFace):
             extra = {"real": real.detach(), "cf": torch.zeros((), device=real.device)}
             if self.shift:
                 extra["flip"] = torch.zeros((), device=real.device)
+            if self.mixer is not None:
+                extra["mix"] = self._mix_share(real)
             return real, extra
         cf = self.criterion(*self._cf)
         extra = {"real": real.detach(), "cf": cf.detach()}
         if self.shift:
             extra["flip"] = self._flip
+        if self.mixer is not None:
+            extra["mix"] = self._mix_share(real)
         return real + self.cfg["otcfa"]["lam"] * cf, extra
+
+    def _mix_share(self, like):
+        return torch.zeros((), device=like.device) if self._mix is None else self._mix.float().mean().to(like.device)
 
     def predict_avg(self, net, batch):
         """Averaged predictor: s * the mean over the groups of the shifted cosines (section above).

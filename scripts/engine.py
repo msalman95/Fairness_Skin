@@ -216,6 +216,9 @@ def run_meta(cfg, **extra):
     if cfg["method"] == "OTCFA":
         o = cfg["otcfa"]
         extra = {**{f"otcfa_{k}": ("+".join(v) if k == "attrs" else v) for k, v in o.items()}, **extra}
+        if cfg.get("stylemix"):
+            sm = cfg["stylemix"]
+            extra = {**{f"stylemix_{k}": ("+".join(v) if k == "layers" else v) for k, v in sm.items()}, **extra}
     if cfg["method"] in C.STAGE1_SECTION:
         extra = {"stage1_ckpt": cfg[C.STAGE1_SECTION[cfg["method"]]]["stage1_ckpt"], **extra}
     if cfg["method"] == "SCP" and "epoch" in extra:
