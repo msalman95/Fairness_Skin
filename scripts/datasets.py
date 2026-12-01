@@ -1,4 +1,4 @@
-"""ISIC 2019 dataset, transforms and samplers.
+"""ISIC 2019 and Fitzpatrick17k-C datasets, transforms and samplers.
 
 ISIC 2019 reads fixed split CSVs made one time by make_isic2019_splits.py
 (no split is made at train time). Two conditions:
@@ -19,6 +19,11 @@ Quick use:
     loaders["train"], loaders["val"], loaders["test"], loaders["hold_out_test_set"]
     loaders = build_isic2019_loaders("lesion8020")
     loaders["train"], loaders["val"], loaders["hold_out_test_set"]
+
+Fitzpatrick17k-C (Abhishek et al., Scientific Data 2025) uses the fixed `partition` column of
+Fitzpatrick17k-C.csv (no split is made here), condition "fixed" (train / val / test):
+    loaders = build_fitzpatrick17k_c_loaders(num_classes=9)     # or 114
+    loaders["train"], loaders["val"], loaders["test"]
 """
 import hashlib
 import json
@@ -204,15 +209,17 @@ def load_hold_out_test_set(csv_path=HOLD_OUT_TEST_CSV):
     return df
 
 
-class ISIC2019Dataset(Dataset):
-    """ISIC 2019 over a split CSV (image, class_id, age_binary, sex_binary, ...).
+class ImageCSVDataset(Dataset):
+    """Images listed in a split CSV / df (image, class_id, and the attrs columns).
 
-    Pass either csv_path or a pre-sliced df. The split CSVs have no missing
-    age/sex values (make_isic2019_splits.py removes those rows).
+    Image path: <image_dir>/<image><image_ext>. ISIC 2019: image is the image id, image_ext
+    ".jpg", attrs age_binary + sex_binary. Fitzpatrick17k-C: image is the relative filepath
+    (with .jpg), image_ext "", attrs skin_color_binary. Pass either csv_path or a pre-sliced df.
+    The split dfs have no missing attribute values (those rows are removed before).
     """
     def __init__(self, csv_path=None, image_dir=None, df=None, transform=None,
                  sensitive_attr="sex_binary", image_ext=".jpg",
-                 image_size=128, crop_size=112):
+                 image_size=128, crop_size=112, attrs=None):
         if df is not None:
             self.df = df.reset_index(drop=True)
         elif csv_path is not None:
@@ -226,6 +233,7 @@ class ISIC2019Dataset(Dataset):
         self.image_dir = image_dir
         self.image_ext = image_ext
         self.sensitive_attr = sensitive_attr
+        self.attrs = ISIC2019_ATTRS if attrs is None else tuple(attrs)
         self.transform = transform if transform is not None else \
             paper_transform(train=False, image_size=image_size, crop_size=crop_size)
 
@@ -246,8 +254,7 @@ class ISIC2019Dataset(Dataset):
             "image": self.transform(img),
             "class_id": int(row["class_id"]),
             "sensitive": int(row[self.sensitive_attr]),   # the selected group axis
-            "age_binary": int(row.get("age_binary", -1)),
-            "sex_binary": int(row.get("sex_binary", -1)),
+            **{a: int(row.get(a, -1)) for a in self.attrs},
             "image_id": row["image"],
         }
 
@@ -260,6 +267,44 @@ class ISIC2019Dataset(Dataset):
         miss = [i for i in self.df["image"] if not os.path.exists(self._path(i))]
         print(f"{len(miss)}/{len(self.df)} images missing")
         return miss
+
+
+def _make_loaders(dfs, image_dir, attrs, image_ext, sensitive_attr, batch_size, num_workers,
+                  train_shuffle, sampler, sampler_attr, seed, image_size, crop_size, train_eval,
+                  extra_eval=()):
+    """DataLoaders of the split dfs ({split: df}, "train" gets the paper augmentation and the
+    sampler, the other splits the eval transform, no shuffle), + "train_df" (+ "train_eval").
+    extra_eval: (name, df, image_dir) eval sets with their own image folder (hold_out_test_set)."""
+    if sampler not in ("none", "class", "group"):
+        raise ValueError(f"sampler must be none | class | group, got {sampler!r}")
+    gen = torch.Generator().manual_seed(seed)
+    kw = dict(num_workers=num_workers, pin_memory=torch.cuda.is_available(),
+              worker_init_fn=seed_worker)
+    eval_tf = paper_transform(False, image_size, crop_size)
+    ds_kw = dict(sensitive_attr=sensitive_attr, image_ext=image_ext, attrs=attrs)
+
+    def eval_loader(df, img_dir):
+        ds = ImageCSVDataset(df=df, image_dir=img_dir, transform=eval_tf, **ds_kw)
+        return DataLoader(ds, batch_size=batch_size, shuffle=False, **kw)
+
+    out = {}
+    for split, df in dfs.items():
+        if split != "train":
+            out[split] = eval_loader(df, image_dir)
+            continue
+        ds = ImageCSVDataset(df=df, image_dir=image_dir,
+                             transform=paper_transform(True, image_size, crop_size), **ds_kw)
+        smp = None if sampler == "none" else \
+            make_weighted_sampler(ds.df, balance_by=sampler, sensitive_col=sampler_attr, seed=seed)
+        out[split] = DataLoader(ds, batch_size=batch_size, sampler=smp,
+                                shuffle=train_shuffle and smp is None,
+                                generator=gen, **kw)
+        out["train_df"] = ds.df
+        if train_eval:
+            out["train_eval"] = eval_loader(df, image_dir)
+    for name, df, img_dir in extra_eval:
+        out[name] = eval_loader(df, img_dir)
+    return out
 
 
 def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
@@ -286,36 +331,98 @@ def build_isic2019_loaders(condition, image_dir=ISIC2019_TRAIN_IMAGE_DIR,
     """
     if condition not in ISIC2019_CONDITIONS:
         raise ValueError(f"condition must be one of {list(ISIC2019_CONDITIONS)}, got {condition!r}")
-    if sampler not in ("none", "class", "group"):
-        raise ValueError(f"sampler must be none | class | group, got {sampler!r}")
     _, splits = ISIC2019_CONDITIONS[condition]
-    gen = torch.Generator().manual_seed(seed)
-    kw = dict(num_workers=num_workers, pin_memory=torch.cuda.is_available(),
-              worker_init_fn=seed_worker)
-    eval_tf = paper_transform(False, image_size, crop_size)
+    dfs = {split: load_isic2019_split(condition, split, root, check_hash) for split in splits}
+    extra = [("hold_out_test_set", load_hold_out_test_set(hold_out_csv), hold_out_image_dir)] \
+        if hold_out_test_set else []
+    return _make_loaders(dfs, image_dir, ISIC2019_ATTRS, ".jpg", sensitive_attr, batch_size,
+                         num_workers, train_shuffle, sampler, sampler_attr, seed, image_size,
+                         crop_size, train_eval, extra)
 
-    def eval_loader(df, img_dir):
-        ds = ISIC2019Dataset(df=df, image_dir=img_dir, sensitive_attr=sensitive_attr,
-                             transform=eval_tf)
-        return DataLoader(ds, batch_size=batch_size, shuffle=False, **kw)
 
-    out = {}
-    for split in splits:
-        df = load_isic2019_split(condition, split, root, check_hash)
-        if split != "train":
-            out[split] = eval_loader(df, image_dir)
-            continue
-        ds = ISIC2019Dataset(df=df, image_dir=image_dir, sensitive_attr=sensitive_attr,
-                             transform=paper_transform(True, image_size, crop_size))
-        smp = None if sampler == "none" else \
-            make_weighted_sampler(ds.df, balance_by=sampler, sensitive_col=sampler_attr, seed=seed)
-        out[split] = DataLoader(ds, batch_size=batch_size, sampler=smp,
-                                shuffle=train_shuffle and smp is None,
-                                generator=gen, **kw)
-        out["train_df"] = ds.df
-        if train_eval:
-            out["train_eval"] = eval_loader(df, image_dir)
-    if hold_out_test_set:
-        out["hold_out_test_set"] = eval_loader(load_hold_out_test_set(hold_out_csv),
-                                               hold_out_image_dir)
+# ======================================================================
+# Fitzpatrick17k-C
+# ======================================================================
+# Abhishek, Jain, Hamarneh, "Investigating the Quality of DermaMNIST and Fitzpatrick17k
+# Dermatological Image Datasets", Scientific Data 12, 196 (2025). We use only its cleaned CSV
+# (Fitzpatrick17k-C.csv, 11,394 images) with its fixed train / val / test `partition`.
+
+FITZ_ROOT = "/local/scratch/datasets/Medical/Fitzpatrick"
+FITZ_CONDITIONS = {"fixed": (None, ("train", "val", "test"))}   # (no split files: the CSV's partition)
+# num_classes -> label column: 9 = nine_partition_label (main task), 114 = label (all diseases).
+FITZ_LABEL_COLUMNS = {9: "nine_partition_label", 114: "label"}
+FITZ_ATTRS = ("skin_color_binary",)     # light (FST I-III) 0, dark (FST IV-VI) 1
+FITZ_DROP_QC = "3 Wrongly labelled"
+
+
+def fitzpatrick17k_c_paths(root=FITZ_ROOT):
+    """Paths under the Fitzpatrick root folder: the cleaned CSV and the image folder
+    (image = <image_dir>/<filepath>)."""
+    return dict(root=root, csv=os.path.join(root, "Fitzpatrick17k-C.csv"),
+                image_dir=os.path.join(root, "data", "finalfitz17k"))
+
+
+def load_fitzpatrick17k_c(num_classes, csv_path=None, root=FITZ_ROOT, verbose=True):
+    """{split: df} of Fitzpatrick17k-C, from the fixed `partition` column (no re-split).
+
+    Removes the rows with qc "3 Wrongly labelled" and the rows with an unknown skin type
+    (fst 0, the original -1): every split then has a known group for every row.
+    Label: FITZ_LABEL_COLUMNS[num_classes]; class_id = index in the sorted list of the train
+    labels, the same map for val and test (a val / test label not in train stops the run).
+    skin_color_binary: 0 light (fst 1-3), 1 dark (fst 4-6). image = filepath."""
+    if num_classes not in FITZ_LABEL_COLUMNS:
+        raise ValueError(f"Fitzpatrick17k-C num_classes must be one of {list(FITZ_LABEL_COLUMNS)}, "
+                         f"got {num_classes}")
+    path = csv_path or fitzpatrick17k_c_paths(root)["csv"]
+    df = pd.read_csv(path)
+    col = FITZ_LABEL_COLUMNS[num_classes]
+    for c in ("filepath", "partition", "fst", "qc", col):
+        if c not in df.columns:
+            raise ValueError(f"{path} has no column '{c}'")
+    n0 = len(df)
+    df = df[df["qc"].astype("string").str.strip().fillna("") != FITZ_DROP_QC]
+    n_qc = n0 - len(df)
+    fst = pd.to_numeric(df["fst"], errors="coerce")
+    bad = ~fst.isin([0, 1, 2, 3, 4, 5, 6])
+    if bad.any():
+        raise ValueError(f"{path}: {int(bad.sum())} rows have fst not in 0-6")
+    df = df[fst != 0].copy()
+    n_unknown = n0 - n_qc - len(df)
+    _, splits = FITZ_CONDITIONS["fixed"]
+    other = set(df["partition"]) - set(splits)
+    if other:
+        raise ValueError(f"{path}: unknown partition values {sorted(other)}")
+    classes = sorted(df.loc[df["partition"] == "train", col].unique())
+    if len(classes) != num_classes:
+        raise ValueError(f"{path}: train has {len(classes)} classes in '{col}', expected {num_classes}")
+    unseen = set(df[col]) - set(classes)
+    if unseen:
+        raise ValueError(f"{path}: val/test labels not in train: {sorted(unseen)[:5]}")
+    df["class_id"] = df[col].map({c: i for i, c in enumerate(classes)}).astype(int)
+    df["fst"] = df["fst"].astype(int)
+    df["skin_color_binary"] = (df["fst"] >= 4).astype(int)
+    df["image"] = df["filepath"]
+    out = {s: df[df["partition"] == s].reset_index(drop=True) for s in splits}
+    if verbose:
+        print(f"Fitzpatrick17k-C ({col}, {num_classes} classes): {n0} rows, removed {n_qc} "
+              f"(qc '{FITZ_DROP_QC}') and {n_unknown} (fst 0 = unknown); "
+              + ", ".join(f"{s} {len(d)} (light {int((d.skin_color_binary == 0).sum())} / "
+                          f"dark {int((d.skin_color_binary == 1).sum())})" for s, d in out.items()))
     return out
+
+
+def build_fitzpatrick17k_c_loaders(num_classes, root=FITZ_ROOT, sensitive_attr="skin_color_binary",
+                                   batch_size=64, num_workers=8, train_shuffle=True,
+                                   sampler="none", sampler_attr="skin_color_binary", seed=4242,
+                                   image_size=128, crop_size=112, train_eval=False):
+    """DataLoaders "train", "val", "test" (+ "train_df", "train_eval") of Fitzpatrick17k-C, with
+    the same transforms and samplers as ISIC 2019 (see build_isic2019_loaders)."""
+    p = fitzpatrick17k_c_paths(root)
+    dfs = load_fitzpatrick17k_c(num_classes, p["csv"])
+    return _make_loaders(dfs, p["image_dir"], FITZ_ATTRS, "", sensitive_attr, batch_size,
+                         num_workers, train_shuffle, sampler, sampler_attr, seed, image_size,
+                         crop_size, train_eval)
+
+
+# dataset -> {split condition: (file prefix or None, splits)}
+DATASET_CONDITIONS = {"isic2019": ISIC2019_CONDITIONS, "fitzpatrick17k_c": FITZ_CONDITIONS}

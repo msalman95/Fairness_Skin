@@ -5,15 +5,16 @@ import os
 
 # group-value -> readable name, per demographic axis
 DEMO_PRESETS = {
-    "skin_color": {0: "Light",  1: "Dark"},
+    "skin_color": {0: "Light",  1: "Dark"},     # Fitzpatrick17k-C: FST I-III / IV-VI
     "age":        {0: "Young",  1: "Old"},
     "sex":        {0: "Female", 1: "Male"},
 }
 
-# dataset -> {demo axis: csv column}. ISIC 2019 reports both age and sex.
+# dataset -> {demo axis: csv column}. ISIC 2019 reports both age and sex; Fitzpatrick17k-C
+# skin color (skin_color_binary: 0 light FST I-III, 1 dark FST IV-VI; unknown FST rows removed).
 DATASET_DEMOS = {
     "isic2019":       {"age": "age_binary", "sex": "sex_binary"},
-    "fitzpatrick17k": {"skin_color": "skin_color_binary"},
+    "fitzpatrick17k_c": {"skin_color": "skin_color_binary"},
 }
 
 def demos_for_dataset(dataset):
@@ -22,7 +23,7 @@ def demos_for_dataset(dataset):
     if key.startswith("isic"):
         return dict(DATASET_DEMOS["isic2019"])
     if key.startswith("fitzpatrick"):
-        return dict(DATASET_DEMOS["fitzpatrick17k"])
+        return dict(DATASET_DEMOS["fitzpatrick17k_c"])
     raise KeyError(f"no demographic axes registered for dataset '{dataset}'")
 
 # ---------------- FairMoE metric primitives (kept as the contract) ----------------

@@ -1,0 +1,63 @@
+# FairMoE, image-only router: one expert per skin_color group; the group label is used only in training.
+# Fitzpatrick17k-C (Abhishek et al., Scientific Data 2025), fixed train / val / test `partition`;
+# rows with qc '3 Wrongly labelled' and with unknown skin type (fst 0) removed.
+# Group: skin_color, light (FST I-III) / dark (FST IV-VI).
+# Task: 9 classes (nine_partition_label).
+# Method and training settings: same as configs/isic2019/fairmoe_sex_imgrouter_lesion8020.yaml (its header has the method notes).
+# Run:  python train.py --config configs/fitzpatrick17k_c/9cls/fairmoe_imgrouter.yaml --seed 42
+#       python test.py  --config configs/fitzpatrick17k_c/9cls/fairmoe_imgrouter.yaml --seed 42
+
+name: fairmoe_imgrouter_9cls   # output folder: outputs/<dataset>/<split>/<name>/
+method: FairMoE
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: fitzpatrick17k_c    # isic2019 | fitzpatrick17k_c
+  root: /local/scratch/datasets/Medical/Fitzpatrick   # Fitzpatrick17k-C.csv, images in data/finalfitz17k/
+  split: fixed                 # the CSV's partition column: val + test
+  num_classes: 9               # 9: nine_partition_label | 114: label
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  skin_color: Dark
+
+# FairMoE: every block conv of ResNet18 (16 layers) is 2 experts mixed by a router that
+# sees only the image; the MI loss with the group label of `attr` trains it to split by group.
+fairmoe:
+  attr: skin_color             # skin_color: one expert per group of this axis
+  mi_weight: 0.01              # weight of the MI loss (paper; official code default 0.1)
+  router_input: image          # image+group: the router takes the group label (also at test time) | image: image only
+
+sampler: class                 # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: skin_color       # axis for sampler: group (also the dataset's "sensitive" key)
+
+loss:
+  name: ce                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
+
+model:
+  arch: resnet18               # resnet18 only for FairMoE
+  pretrained: true             # ImageNet (torchvision IMAGENET1K_V1)
+
+train:
+  epochs: 200
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  scheduler:
+    name: step                 # StepLR, stepped once per epoch
+    step_size: 160
+    gamma: 0.1
+
+metrics:
+  save_per_class_tpr: true     # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off)
+
+output_root: outputs
