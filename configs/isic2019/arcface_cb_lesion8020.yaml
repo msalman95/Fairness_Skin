@@ -59,6 +59,6 @@ train:
 
 metrics:
   save_per_class_tpr: true     # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
-  skip_empty_classes: false    # true -> also log "<metric>_skip" gaps (off for ISIC)
+  skip_empty_classes: false    # true -> fairness gaps ignore classes with no true image in one group (off for ISIC)
 
 output_root: outputs

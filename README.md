@@ -170,7 +170,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `loss.*` | `name`: `ce` (cross-entropy), `cb` (class-balanced CE, Cui et al. 2019; not for FairAdaBN) or `dwce` (DAL's dynamically weighted CE: class weights B / (n_c * C) from the counts of each batch; not for FairAdaBN or ACT); `beta`: beta of the class weights, only in configs with `name: cb` |
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step` with `step_size` and `gamma`, or `none`: constant lr) |
-| `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
+| `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` (true: the fairness gaps DP, EqOpp, EqOdds count only the classes with a true image in every group of the axis, and the log has `n_fair_classes`; Fitzpatrick true, ISIC false) |
 | `arcface.*` | only for `method: ArcFace` and `OTCFA`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head) |
 | `dal.*` | only for `method: DAL`: `s` (logit scale), `m_min`, `m_max` (margin of the most frequent and of the rarest class in each batch, radians; BAAM: min-max of log(1 + 1/n_c) over the classes in the batch), `embedding_dim`, `dropout` (of the head) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |

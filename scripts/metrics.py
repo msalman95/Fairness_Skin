@@ -172,8 +172,11 @@ def cal_group_metrics(label_list, y_pred_list, group_list, demo_name="skin_color
 def compute_all_metrics(label_list, y_pred_list, group_list, num_classes,
                         demo_name="skin_color", group_names=None, skip_empty_classes=False,
                         sample_weight=None):
-    """skip_empty_classes=True also adds "<metric>_skip" gaps (+ n_fair_classes), which count only
-    classes with true samples in both groups; the plain gap keys always keep every class.
+    """skip_empty_classes=False : the gap keys (DP, EqOpp0/1, EqOdds and their _abs) count every class
+                               (a class with no true sample in a group has TPR 0 there; ISIC).
+    skip_empty_classes=True  : the gap keys count only the classes with at least one true sample in
+                               both groups (the other classes are ignored), plus n_fair_classes (how
+                               many classes counted). Used for Fitzpatrick17k-C.
     sample_weight: optional weight per sample for every metric (None = each sample counts 1)."""
     sw = sample_weight
     label_list = np.asarray(label_list); y_pred_list = np.asarray(y_pred_list); group_list = np.asarray(group_list)
@@ -200,11 +203,7 @@ def compute_all_metrics(label_list, y_pred_list, group_list, num_classes,
                 out[f"Diff_{met}"] = abs(va - vb)
 
     out.update(compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes=num_classes,
-                                       sample_weight=sw))
-    if skip_empty_classes:
-        skip = compute_fairness_metrics(label_list, y_pred_list, group_list, num_classes=num_classes,
-                                        skip_empty_classes=True, sample_weight=sw)
-        out.update({(k if k == 'n_fair_classes' else f"{k}_skip"): v for k, v in skip.items()})
+                                       skip_empty_classes=skip_empty_classes, sample_weight=sw))
     return {k: _round4(v) for k, v in out.items()}
 
 # ---------------- several demographic axes at once (e.g. ISIC: age + sex) ----------------
@@ -214,7 +213,7 @@ def compute_multi_demo_metrics(label_list, y_pred_list, groups, num_classes, gro
 
     groups      : {demo_name: group array}, e.g. {"age": age_binary, "sex": sex_binary}.
     group_names : optional {demo_name: {gval: name}}; falls back to DEMO_PRESETS.
-    skip_empty_classes : also add the "<metric>_skip" gaps (see compute_all_metrics).
+    skip_empty_classes : the gaps ignore the classes without a true sample in both groups (see compute_all_metrics).
     sample_weight : optional weight per sample, used by every metric (see compute_all_metrics).
     Overall keys are unprefixed ("Accuracy", "F1_score", ...); per-axis keys are prefixed
     with the axis ("age/EqOpp1_abs", "sex/Female_accuracy", ...).

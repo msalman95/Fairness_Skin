@@ -97,6 +97,7 @@ def test_all_fitzpatrick_configs_load():
         assert E.select_split(cfg) == "val"
         assert set(E.select_keys(cfg)) == {"best_acc", "best_bacc", "best_f1", "best_skin_color"}
         assert cfg["metrics"]["save_per_class_tpr"] == (k == "9cls")
+        assert cfg["metrics"]["skip_empty_classes"] is True
         names.add(cfg["name"])
     assert len(names) == len(files)                                     # no shared output folder
 
@@ -132,3 +133,17 @@ def test_shared_shift_empty_cell():
         M.shift_stats(h, y, g, 3, 2, "pooled_mean", shift_kappa=10.0)
     with pytest.raises(ValueError, match="no class with images in both"):
         M.shift_stats(h, y, torch.zeros_like(g), 3, 2, "shared")
+
+
+def test_fairness_gaps_ignore_classes_missing_in_a_group():
+    """skip_empty_classes: a class with no true image in light or in dark is left out of every gap."""
+    from scripts.metrics import compute_all_metrics
+    lab = np.array([0, 0, 1, 1, 2, 2, 2])
+    grp = np.array([0, 1, 0, 1, 0, 0, 0])                 # class 2: light only
+    pred = np.array([0, 1, 1, 1, 2, 0, 2])
+    m = compute_all_metrics(lab, pred, grp, num_classes=3, skip_empty_classes=True)
+    assert m["n_fair_classes"] == 2 and not any(k.endswith("_skip") for k in m)
+    # class 0: TPR light 1, dark 0; class 1: TPR 1, 1 -> EqOpp1_abs = mean(1, 0) over classes 0, 1 only
+    assert m["EqOpp1_abs"] == 0.5
+    full = compute_all_metrics(lab, pred, grp, num_classes=3)
+    assert full["EqOpp1_abs"] == round((1 + 0 + 2 / 3) / 3, 4) and "n_fair_classes" not in full
