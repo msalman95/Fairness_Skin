@@ -147,3 +147,24 @@ def test_fairness_gaps_ignore_classes_missing_in_a_group():
     assert m["EqOpp1_abs"] == 0.5
     full = compute_all_metrics(lab, pred, grp, num_classes=3)
     assert full["EqOpp1_abs"] == round((1 + 0 + 2 / 3) / 3, 4) and "n_fair_classes" not in full
+
+
+@pytest.mark.parametrize("layout", ["filepath", "orig_img_name"])
+def test_image_column_matches_disk(tmp_path, monkeypatch, layout):
+    """Images in class folders (filepath) or flat as <md5hash>.jpg (original download): both load."""
+    root, df = _csv(tmp_path)
+    df["new_img_name"] = df.filepath.str.split("/").str[1]
+    df["orig_img_name"] = [f"{i:032x}.jpg" for i in range(len(df))]
+    df.to_csv(root / "Fitzpatrick17k-C.csv", index=False)
+    for fp in df[layout]:
+        p = root / "data" / "finalfitz17k" / fp
+        p.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(np.zeros((20, 24, 3), np.uint8)).save(p)
+    monkeypatch.setitem(FITZ_LABEL_COLUMNS, 6, "label")
+    L = build_fitzpatrick17k_c_loaders(6, root=str(root), batch_size=4, num_workers=0,
+                                       image_size=16, crop_size=14)
+    assert (L["train_df"].image == L["train_df"][layout]).all()
+    assert next(iter(L["val"]))["image"].shape == (4, 3, 14, 14)
+    (root / "data" / "finalfitz17k" / df[layout].iloc[-1]).unlink()      # one test image missing
+    with pytest.raises(FileNotFoundError, match="no image column"):
+        build_fitzpatrick17k_c_loaders(6, root=str(root), num_workers=0)

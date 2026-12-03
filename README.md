@@ -162,7 +162,7 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | key | values |
 |---|---|
 | `data.dataset` | `isic2019` or `fitzpatrick17k_c` |
-| `data.root` | ISIC 2019 folder with the split CSVs, `ISIC_2019_Training_Input/`, `ISIC_2019_Test_Input/` and `ISIC_2019_test_clean.csv`; Fitzpatrick: the folder with `Fitzpatrick17k-C.csv` and `data/finalfitz17k/<filepath>` |
+| `data.root` | ISIC 2019 folder with the split CSVs, `ISIC_2019_Training_Input/`, `ISIC_2019_Test_Input/` and `ISIC_2019_test_clean.csv`; Fitzpatrick: the folder with `Fitzpatrick17k-C.csv` and `data/finalfitz17k/` (images as `<filepath>`, or flat as `<new_img_name>` or `<orig_img_name>` = `<md5hash>.jpg`: the loader uses the CSV column that matches the files) |
 | `data.split` | ISIC: `paper` (60/20/20: val, test, hold_out_test_set) or `lesion8020` (80/20 by lesion: val, hold_out_test_set as the test set); Fitzpatrick: `fixed` (the CSV's partition: val, test) |
 | `data.num_classes` | ISIC 8; Fitzpatrick 9 (`nine_partition_label`) or 114 (`label`): it also picks the label column |
 | `select` | axis -> group, e.g. `{sex: Male, age: Young}`. Each axis gets `best_<axis>` (best val BAcc of that group). Only these axes are logged. |
