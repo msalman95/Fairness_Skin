@@ -184,8 +184,9 @@ and training settings as the ISIC `*_lesion8020` config named in each header, on
 `skin_color` (light / dark), `select: {skin_color: Dark}`, output names `<method>_9cls` /
 `<method>_114cls`. 9 classes: baseline, baseline_cb, baseline_classsampler, baseline_groupsampler,
 arcface_cb, fairadabn, gim, scp (stage 1 = baseline_9cls), fairmoe, fairmoe_imgrouter, otcfa_cb,
-otcfa_shared_cb, act_cb, cellmargin_cb, dal. 114 classes: baseline, baseline_cb, arcface_cb, dal,
-otcfa_shared_cb (save_per_class_tpr off). StyleMix is ISIC only (it needs lesion_id sources).
+otcfa_shared_cb, act_cb, cellmargin_cb, dal. 114 classes: baseline, baseline_cb, baseline_classsampler,
+baseline_groupsampler, arcface_cb, fairadabn, fairmoe, fairmoe_imgrouter, dal, otcfa_shared_cb
+(save_per_class_tpr off). StyleMix is ISIC only (it needs lesion_id sources).
 OT-CFA `shared` / `random_shift` allow an empty (class, group) cell (114 classes: 2 classes have
 no dark train image): that class gets weight 0 in t for the pair; `pooled_*` still stop.
 
