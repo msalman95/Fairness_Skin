@@ -5,7 +5,8 @@ import numpy as np, torch
 from sklearn.metrics import balanced_accuracy_score
 
 from scripts import config as C
-from scripts.datasets import ISIC2019_CONDITIONS, build_isic2019_loaders, isic2019_paths
+from scripts.datasets import (DATASET_CONDITIONS, build_fitzpatrick17k_c_loaders, build_isic2019_loaders,
+                             isic2019_paths)
 from scripts.metrics import (DEMO_PRESETS, compute_multi_demo_metrics, demos_for_dataset,
                              per_class_tpr)
 from scripts.models import build_arcface, build_backbone, build_fairadabn, build_fairmoe, build_gim
@@ -37,17 +38,26 @@ def get_device(cfg):
 
 
 def eval_splits(cfg):
-    """Splits evaluated every epoch: val (+ test for "paper") + hold_out_test_set."""
-    _, splits = ISIC2019_CONDITIONS[cfg["data"]["split"]]
-    return tuple(s for s in splits if s != "train") + ("hold_out_test_set",)
+    """Splits evaluated every epoch. ISIC 2019: val (+ test for "paper") + hold_out_test_set;
+    Fitzpatrick17k-C: val + test."""
+    d = cfg["data"]
+    _, splits = DATASET_CONDITIONS[d["dataset"]][d["split"]]
+    hold_out = ("hold_out_test_set",) if d["dataset"] == "isic2019" else ()
+    return tuple(s for s in splits if s != "train") + hold_out
 
 
 def build_loaders(cfg, train_eval=False):
     """train_eval=True: also "train_eval", the train split with the eval transform."""
     d = cfg["data"]
-    if d["dataset"] != "isic2019":
-        raise ValueError(f"dataset '{d['dataset']}' is not supported yet (only isic2019)")
     sampler_col = demos_for_dataset(d["dataset"])[cfg["sampler_attr"]]
+    if d["dataset"] == "fitzpatrick17k_c":
+        return build_fitzpatrick17k_c_loaders(
+            d["num_classes"], root=d["root"], sensitive_attr=sampler_col,
+            batch_size=cfg["train"]["batch_size"], num_workers=d["num_workers"],
+            train_shuffle=cfg["train"]["shuffle"], sampler=cfg["sampler"], sampler_attr=sampler_col,
+            seed=cfg["seed"], image_size=d["image_size"], crop_size=d["crop_size"], train_eval=train_eval)
+    if d["dataset"] != "isic2019":
+        raise ValueError(f"unknown dataset '{d['dataset']}'")
     return build_isic2019_loaders(
         d["split"], sensitive_attr=sampler_col, batch_size=cfg["train"]["batch_size"],
         num_workers=d["num_workers"], train_shuffle=cfg["train"]["shuffle"],

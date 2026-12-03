@@ -1,0 +1,62 @@
+# GIM (paper score, Eq. 1-2): mask the lowest-score layer4 channels of each skin_color group,
+# then fine-tune. Stage 1 = baseline_9cls of the same seed. Needs the group label at test time.
+# Fitzpatrick17k-C (Abhishek et al., Scientific Data 2025), fixed train / val / test `partition`;
+# rows with qc '3 Wrongly labelled' and with unknown skin type (fst 0) removed.
+# Group: skin_color, light (FST I-III) / dark (FST IV-VI).
+# Task: 9 classes (nine_partition_label).
+# Method and training settings: same as configs/isic2019/gim_sex_lesion8020.yaml (its header has the method notes).
+# Run:  python train.py --config configs/fitzpatrick17k_c/9cls/gim.yaml --seed 42
+#       python test.py  --config configs/fitzpatrick17k_c/9cls/gim.yaml --seed 42
+
+name: gim_9cls                 # output folder: outputs/<dataset>/<split>/<name>/stage1_<gim.stage1_ckpt>/
+method: GIM
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: fitzpatrick17k_c    # isic2019 | fitzpatrick17k_c
+  root: /local/scratch/datasets/Medical/Fitzpatrick   # Fitzpatrick17k-C.csv, images in data/finalfitz17k/
+  split: fixed                 # the CSV's partition column: val + test
+  num_classes: 9               # 9: nine_partition_label | 114: label
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  skin_color: Dark
+
+# GIM: one layer4 channel mask per group of `attr`; the test set needs the same attribute.
+gim:
+  attr: skin_color             # skin_color: the axis whose groups get their own mask
+  ratio: 0.02                  # masked channels per group: int(0.02 * 512) = 10 (paper)
+  stage1: baseline_9cls        # run name of the stage 1 model (same split and seed)
+  stage1_ckpt: last            # last | best_acc | best_bacc | best_f1 | best_skin_color
+
+sampler: none                  # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: skin_color       # axis for sampler: group (also the dataset's "sensitive" key)
+
+loss:
+  name: ce                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
+
+model:
+  arch: resnet18               # resnet18 only for GIM
+  pretrained: false            # weights come from gim.stage1
+
+train:
+  epochs: 10
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-5
+    weight_decay: 0.0
+  scheduler:
+    name: none                 # none (constant lr) | step (StepLR, with step_size and gamma)
+
+metrics:
+  save_per_class_tpr: true     # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: true     # fairness gaps ignore classes with no true image in light or in dark (log: n_fair_classes)
+
+output_root: outputs

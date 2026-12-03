@@ -587,8 +587,10 @@ def gaussian_ot_map(Sa, Sb):
 
 
 def shift_stats(h, y, g, num_classes, num_groups, cov, shift_kappa=None, eps=None):
-    """Statistics of the shared / pooled maps, in float64. Rows with g < 0 are not used; every
-    (class, group) cell must have an image (2 for pooled_full).
+    """Statistics of the shared / pooled maps, in float64. Rows with g < 0 are not used. pooled
+    options: every (class, group) cell must have an image (2 for pooled_full). shared / random_shift:
+    a cell may be empty (e.g. Fitzpatrick17k-C 114 classes: 2 classes have no dark train image);
+    its weight w is 0, so its class is left out of t for the pairs with that group (its mu is 0, not used).
     -> dict n (C, G), mu (C, G, d), w (C, G, G), t (G, G, d); d (C, G, G, d) for the pooled options;
     A (G, G, d, d) for pooled_full. Index [.., a, b] = from group a to group b."""
     keep = g >= 0
@@ -596,14 +598,17 @@ def shift_stats(h, y, g, num_classes, num_groups, cov, shift_kappa=None, eps=Non
     C, G, dim = num_classes, num_groups, h.size(1)
     n = torch.zeros(C, G, dtype=torch.float64, device=h.device)
     n.index_put_((y, g), torch.ones_like(y, dtype=torch.float64), accumulate=True)
-    need = 2 if cov == "pooled_full" else 1
+    need = {"pooled_full": 2, "pooled_mean": 1}.get(cov, 0)
     if (n < need).any():
         bad = [tuple(v) for v in torch.nonzero(n < need).tolist()]
         raise ValueError(f"OT-CFA {cov}: (class, group) cells {bad} have fewer than {need} train images")
     sums = torch.zeros(C, G, dim, dtype=torch.float64, device=h.device)
     sums.index_put_((y, g), h, accumulate=True)
-    mu = sums / n[..., None]
-    w = n[:, :, None] * n[:, None, :] / (n[:, :, None] + n[:, None, :])        # (C, a, b)
+    mu = sums / n.clamp(min=1)[..., None]                                      # empty cell: 0 (weight 0)
+    w = n[:, :, None] * n[:, None, :] / (n[:, :, None] + n[:, None, :]).clamp(min=1)   # (C, a, b); 0 if a cell is empty
+    off = ~torch.eye(G, dtype=torch.bool, device=h.device)
+    if (w.sum(0)[off] == 0).any():
+        raise ValueError(f"OT-CFA {cov}: a pair of groups has no class with images in both groups")
     diff = mu[:, None, :, :] - mu[:, :, None, :]                               # [c, a, b] = mu_cb - mu_ca
     if G == 2:
         t = (w[..., None] * diff).sum(0) / w.sum(0)[..., None]
@@ -988,6 +993,10 @@ class OTCFA(ArcFace):
                 self._r = random_directions(self.G, h.size(1),
                                             torch.Generator().manual_seed(self.cfg["seed"] * 1000 + 11))
             st["r"] = self._r.to(st["t"])
+        empty = torch.nonzero(st["n"] == 0).tolist()
+        if empty:
+            print(f"OT-CFA {o['cov']} (epoch {epoch}): {len(empty)} empty (class, group) cells {empty[:10]}: "
+                  "those classes are left out of t for that group")
         keep = g >= 0
         spread = (h[keep].double() - st["mu"][y[keep], g[keep]]).pow(2).sum(1).mean().sqrt()
         pairs = [(a, b) for a in range(self.G) for b in range(a + 1, self.G)]

@@ -26,10 +26,12 @@ The research has two goals:
   same lesion in train and test. We split by lesion ID and use the official test set
   (8,238 images) as `hold_out_test_set`, only for final evaluation.
 - **Fitzpatrick17k:** has many near duplicates and label errors, and the original
-  benchmark had no separate test set. We will use the cleaned Fitzpatrick17k-C
-  splits (train 7,975 / val 1,139 / test 2,280). At 114 classes the test set has
-  very few images per class and skin-tone group, so we will report cell sizes and
-  also report results at the 9- and 3-class levels.
+  benchmark had no separate test set. We use the cleaned Fitzpatrick17k-C (ref. 2) with its
+  fixed `partition` (train 7,975 / val 1,139 / test 2,280 in the CSV). We remove the rows with
+  qc "3 Wrongly labelled" and the rows with unknown skin type (fst 0): train 7,770 / val 1,099 /
+  test 2,217. Group: light (FST I-III) / dark (FST IV-VI), as FairAdaBN and FairMoE.
+  Main task 9 classes (`nine_partition_label`); also 114 classes (`label`). At 114 classes the
+  test set has very few images per class and skin-tone group, so we report only aggregate metrics there.
 
 This is an internal benchmark for now. We save all splits and cleaning lists so that
 we can release them later if the results justify it.
@@ -84,7 +86,7 @@ Done:
 Left (proposal, to be corrected):
 - [ ] Run the baseline on the paper split and on the lesion split, for some seeds.
 - [ ] Compare the stopping criteria on the same runs.
-- [ ] Add Fitzpatrick17k-C to `scripts/datasets.py`.
+- [x] Add Fitzpatrick17k-C to `scripts/datasets.py`.
 - [ ] Add more fairness methods (for example FairPrune).
 
 ## Steps
@@ -159,15 +161,16 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 
 | key | values |
 |---|---|
-| `data.dataset` | `isic2019` |
-| `data.root` | ISIC 2019 folder with the split CSVs, `ISIC_2019_Training_Input/`, `ISIC_2019_Test_Input/` and `ISIC_2019_test_clean.csv` |
-| `data.split` | `paper` (60/20/20: val, test, hold_out_test_set) or `lesion8020` (80/20 by lesion: val, hold_out_test_set as the test set) |
+| `data.dataset` | `isic2019` or `fitzpatrick17k_c` |
+| `data.root` | ISIC 2019 folder with the split CSVs, `ISIC_2019_Training_Input/`, `ISIC_2019_Test_Input/` and `ISIC_2019_test_clean.csv`; Fitzpatrick: the folder with `Fitzpatrick17k-C.csv` and `data/finalfitz17k/<filepath>` |
+| `data.split` | ISIC: `paper` (60/20/20: val, test, hold_out_test_set) or `lesion8020` (80/20 by lesion: val, hold_out_test_set as the test set); Fitzpatrick: `fixed` (the CSV's partition: val, test) |
+| `data.num_classes` | ISIC 8; Fitzpatrick 9 (`nine_partition_label`) or 114 (`label`): it also picks the label column |
 | `select` | axis -> group, e.g. `{sex: Male, age: Young}`. Each axis gets `best_<axis>` (best val BAcc of that group). Only these axes are logged. |
 | `sampler` | `none`, `class` (inverse class frequency) or `group` (inverse frequency of `sampler_attr`) |
 | `loss.*` | `name`: `ce` (cross-entropy), `cb` (class-balanced CE, Cui et al. 2019; not for FairAdaBN) or `dwce` (DAL's dynamically weighted CE: class weights B / (n_c * C) from the counts of each batch; not for FairAdaBN or ACT); `beta`: beta of the class weights, only in configs with `name: cb` |
 | `model.arch` | `resnet18` or `vgg11_bn` (ImageNet-pretrained) |
 | `train.*` | epochs, batch size, shuffle, optimizer (`adam`), scheduler (`step` with `step_size` and `gamma`, or `none`: constant lr) |
-| `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` |
+| `metrics.*` | `save_per_class_tpr`, `skip_empty_classes` (true: the fairness gaps DP, EqOpp, EqOdds count only the classes with a true image in every group of the axis, and the log has `n_fair_classes`; Fitzpatrick true, ISIC false) |
 | `arcface.*` | only for `method: ArcFace` and `OTCFA`: `s` (logit scale), `m` (angular margin, radians), `embedding_dim`, `dropout` (of the head) |
 | `dal.*` | only for `method: DAL`: `s` (logit scale), `m_min`, `m_max` (margin of the most frequent and of the rarest class in each batch, radians; BAAM: min-max of log(1 + 1/n_c) over the classes in the batch), `embedding_dim`, `dropout` (of the head) |
 | `fairadabn.*` | only for `method: FairAdaBN`: `attr` (`sex` or `age`, the axis that picks the BN set; must equal `sampler_attr` with `sampler: group`), `spd` (`hard`, `soft` or `off`), `lambda_spd`, `copy_bn` |
@@ -175,6 +178,16 @@ python test.py  --config configs/isic2019/baseline_paper.yaml --seed 42
 | `otcfa.*` | only for `method: OTCFA`: `attrs` (list of axes; the group is their joint value, e.g. `[sex, age]` -> 4 groups), `lam` (weight of the counterfactual loss; 0 = ArcFace + CB), `kappa` (shrinkage of a cell to its class prior, in images), `eps` (ridge on each cell covariance), `cov` (`diag`, `mean` or `full`; or `shared`, `pooled_mean`, `pooled_full`, `random_shift`, with `shift_kappa` (shrinkage of a class shift toward t, in images) and their own keys, see below), `min_cell` (fewer train images: the cell is not a source or a target), `null_map` (shuffle the groups inside each class: the null control), `warmup` (first epoch with the term) |
 | `fairmoe.*` | only for `method: FairMoE` (ResNet18): `attr` (`sex` or `age`, one expert per group), `mi_weight` (weight of the MI loss), `router_input` (`image+group`: the router takes the group label, in training and at test time, so the test set needs it; `image`: the router sees only the image, and the label is used only in training for alpha_k and the MI loss) |
 | `scp.*` | only for `method: SCP` (ResNet18, `model.pretrained: false`): `attr` (`sex` or `age`, the label of the score), `ratio` (channels pruned per round = `int(ratio * 512)`), `rounds` (prune rounds; `train.epochs` must be a multiple), `temperature` (T of the score), `score_batch` (images per score batch), `stage1`, `stage1_ckpt` (as for GIM) |
+
+Fitzpatrick17k-C configs (`configs/fitzpatrick17k_c/9cls/` and `.../114cls/`): the same method
+and training settings as the ISIC `*_lesion8020` config named in each header, on the axis
+`skin_color` (light / dark), `select: {skin_color: Dark}`, output names `<method>_9cls` /
+`<method>_114cls`. 9 classes: baseline, baseline_cb, baseline_classsampler, baseline_groupsampler,
+arcface_cb, fairadabn, gim, scp (stage 1 = baseline_9cls), fairmoe, fairmoe_imgrouter, otcfa_cb,
+otcfa_shared_cb, act_cb, cellmargin_cb, dal. 114 classes: baseline, baseline_cb, arcface_cb, dal,
+otcfa_shared_cb (save_per_class_tpr off). StyleMix is ISIC only (it needs lesion_id sources).
+OT-CFA `shared` / `random_shift` allow an empty (class, group) cell (114 classes: 2 classes have
+no dark train image): that class gets weight 0 in t for the pair; `pooled_*` still stop.
 
 Configs:
 - `configs/isic2019/baseline_paper.yaml`: paper training settings on the paper split

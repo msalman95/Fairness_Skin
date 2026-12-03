@@ -149,7 +149,9 @@ def test_three_groups_t_is_transitive():
 def test_empty_cell_stops():
     h, y, g = cells([[30, 10], [12, 0], [20, 20]])
     with pytest.raises(ValueError, match=r"\(1, 1\)"):
-        M.shift_stats(h, y, g, 3, 2, "shared")
+        M.shift_stats(h, y, g, 3, 2, "pooled_mean", shift_kappa=10.0)
+    st = M.shift_stats(h, y, g, 3, 2, "shared")                          # shared: class 1 gets weight 0
+    assert st["w"][1, 0, 1] == 0 and st["w"][1, 1, 0] == 0 and torch.isfinite(st["t"]).all()
     h, y, g = cells([[30, 10], [12, 1], [20, 20]])
     M.shift_stats(h, y, g, 3, 2, "pooled_mean", shift_kappa=10.0)         # 1 image: a mean exists
     with pytest.raises(ValueError, match="fewer than 2"):

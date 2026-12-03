@@ -9,7 +9,7 @@ import os
 
 import yaml
 
-from scripts.datasets import ISIC2019_CONDITIONS
+from scripts.datasets import DATASET_CONDITIONS, FITZ_LABEL_COLUMNS
 from scripts.metrics import DEMO_PRESETS, demos_for_dataset
 
 # Expected keys. A dict value is a nested section; None is a leaf.
@@ -122,9 +122,15 @@ def validate(cfg):
             schema["stylemix"] = STYLEMIX_SCHEMA
     _check_keys(cfg, schema)
     d = cfg["data"]
-    demos = demos_for_dataset(d["dataset"])       # also stops on an unknown dataset
-    if d["split"] not in ISIC2019_CONDITIONS:
-        raise ValueError(f"data.split must be one of {list(ISIC2019_CONDITIONS)}, got {d['split']!r}")
+    if d["dataset"] not in DATASET_CONDITIONS:
+        raise ValueError(f"data.dataset must be one of {list(DATASET_CONDITIONS)}, got {d['dataset']!r}")
+    demos = demos_for_dataset(d["dataset"])
+    conditions = DATASET_CONDITIONS[d["dataset"]]
+    if d["split"] not in conditions:
+        raise ValueError(f"data.split must be one of {list(conditions)} for {d['dataset']}, got {d['split']!r}")
+    if d["dataset"] == "fitzpatrick17k_c" and d["num_classes"] not in FITZ_LABEL_COLUMNS:
+        raise ValueError(f"data.num_classes must be one of {list(FITZ_LABEL_COLUMNS)} for fitzpatrick17k_c "
+                         f"(9: nine_partition_label, 114: label), got {d['num_classes']!r}")
     if not isinstance(cfg["select"], dict) or not cfg["select"]:
         raise ValueError("select: give at least one axis, e.g. {sex: Male}")
     for axis, group in cfg["select"].items():
@@ -294,6 +300,8 @@ def load_config(path, overrides=()):
 
 def _validate_stylemix(cfg, demos):
     sm, o = cfg["stylemix"], cfg["otcfa"]
+    if cfg["data"]["dataset"] != "isic2019":
+        raise ValueError("stylemix needs the lesion_id sources of ISIC 2019 (not in this dataset)")
     if o["cov"] not in OTCFA_SHIFT_COV:
         raise ValueError(f"stylemix needs an otcfa.cov with an end-of-epoch pass {OTCFA_SHIFT_COV}, got {o['cov']!r}")
     if len(o["attrs"]) != 1:
@@ -366,7 +374,8 @@ def demos(cfg):
 
 def parser(description):
     p = argparse.ArgumentParser(description=description)
-    p.add_argument("--config", required=True, help="YAML config, e.g. configs/isic2019/baseline_paper.yaml")
+    p.add_argument("--config", required=True, help="YAML config, e.g. configs/isic2019/baseline_paper.yaml "
+                                                     "or configs/fitzpatrick17k_c/9cls/baseline.yaml")
     p.add_argument("--seed", type=int, help="overrides seed")
     p.add_argument("--device", help="overrides device, e.g. cuda:0")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
