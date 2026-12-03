@@ -86,7 +86,7 @@ def test_loaders_batches(tmp_path, monkeypatch):
 
 def test_all_fitzpatrick_configs_load():
     files = sorted(glob.glob(os.path.join(ROOT, "configs", "fitzpatrick17k_c", "*", "*.yaml")))
-    assert len(files) == 20
+    assert len(files) == 25
     names = set()
     for f in files:
         cfg = C.load_config(f)
