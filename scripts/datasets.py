@@ -357,7 +357,7 @@ FITZ_DROP_QC = "3 Wrongly labelled"
 
 def fitzpatrick17k_c_paths(root=FITZ_ROOT):
     """Paths under the Fitzpatrick root folder: the cleaned CSV and the image folder
-    (image = <image_dir>/<filepath>)."""
+    (image = <image_dir>/<file name column>, see fitzpatrick17k_c_image_column)."""
     return dict(root=root, csv=os.path.join(root, "Fitzpatrick17k-C.csv"),
                 image_dir=os.path.join(root, "data", "finalfitz17k"))
 
@@ -369,7 +369,7 @@ def load_fitzpatrick17k_c(num_classes, csv_path=None, root=FITZ_ROOT, verbose=Tr
     (fst 0, the original -1): every split then has a known group for every row.
     Label: FITZ_LABEL_COLUMNS[num_classes]; class_id = index in the sorted list of the train
     labels, the same map for val and test (a val / test label not in train stops the run).
-    skin_color_binary: 0 light (fst 1-3), 1 dark (fst 4-6). image = filepath."""
+    skin_color_binary: 0 light (fst 1-3), 1 dark (fst 4-6). image = filepath (build_fitzpatrick17k_c_loaders may switch it to the column that matches the files)."""
     if num_classes not in FITZ_LABEL_COLUMNS:
         raise ValueError(f"Fitzpatrick17k-C num_classes must be one of {list(FITZ_LABEL_COLUMNS)}, "
                          f"got {num_classes}")
@@ -411,6 +411,30 @@ def load_fitzpatrick17k_c(num_classes, csv_path=None, root=FITZ_ROOT, verbose=Tr
     return out
 
 
+# Image file name columns of Fitzpatrick17k-C.csv, in the order they are tried:
+# filepath = <class folder>/<new name> (the -C release layout), new_img_name = the new name in one
+# folder, orig_img_name = <md5hash>.jpg (the original Fitzpatrick17k download, one folder).
+FITZ_IMAGE_COLUMNS = ("filepath", "new_img_name", "orig_img_name")
+
+
+def fitzpatrick17k_c_image_column(dfs, image_dir):
+    """The first column of FITZ_IMAGE_COLUMNS whose files all exist in image_dir (all splits).
+    Stops with the number of missing files per column if no column fits."""
+    df = pd.concat(dfs.values())
+    missing = {}
+    for col in FITZ_IMAGE_COLUMNS:
+        if col not in df.columns:
+            continue
+        miss = [f for f in df[col].astype(str) if not os.path.exists(os.path.join(image_dir, f))]
+        if not miss:
+            return col
+        missing[col] = (len(miss), miss[0])
+    raise FileNotFoundError(
+        f"Fitzpatrick17k-C: no image column of the CSV matches the files in {image_dir} "
+        f"({len(df)} images). Missing per column: "
+        + "; ".join(f"{c}: {n} (e.g. {ex})" for c, (n, ex) in missing.items()))
+
+
 def build_fitzpatrick17k_c_loaders(num_classes, root=FITZ_ROOT, sensitive_attr="skin_color_binary",
                                    batch_size=64, num_workers=8, train_shuffle=True,
                                    sampler="none", sampler_attr="skin_color_binary", seed=4242,
@@ -419,6 +443,11 @@ def build_fitzpatrick17k_c_loaders(num_classes, root=FITZ_ROOT, sensitive_attr="
     the same transforms and samplers as ISIC 2019 (see build_isic2019_loaders)."""
     p = fitzpatrick17k_c_paths(root)
     dfs = load_fitzpatrick17k_c(num_classes, p["csv"])
+    col = fitzpatrick17k_c_image_column(dfs, p["image_dir"])
+    if col != "filepath":
+        print(f"Fitzpatrick17k-C: images found by the column '{col}' in {p['image_dir']}")
+    for df in dfs.values():
+        df["image"] = df[col].astype(str)
     return _make_loaders(dfs, p["image_dir"], FITZ_ATTRS, "", sensitive_attr, batch_size,
                          num_workers, train_shuffle, sampler, sampler_attr, seed, image_size,
                          crop_size, train_eval)
