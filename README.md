@@ -186,7 +186,9 @@ and training settings as the ISIC `*_lesion8020` config named in each header, on
 arcface_cb, fairadabn, gim, scp (stage 1 = baseline_9cls), fairmoe, fairmoe_imgrouter, otcfa_cb,
 otcfa_shared_cb, act_cb, cellmargin_cb, dal. 114 classes: baseline, baseline_cb, baseline_classsampler,
 baseline_groupsampler, arcface_cb, fairadabn, fairmoe, fairmoe_imgrouter, dal, otcfa_shared_cb
-(save_per_class_tpr off). StyleMix is ISIC only (it needs lesion_id sources).
+(save_per_class_tpr off). StyleMix (`otcfa_shared_cb_stylemix_{cross,same,cross_l23}`, 9cls and 114cls): Fitzpatrick has no lesion_id, so
+the source is the website of the image (host of `url`, or of `url_alphanum` when `url` is empty), and each image is its own
+lesion. Also `otcfa_pooled_full_cb` (9cls only: 114 classes have empty dark cells) and `otcfa_cb` (114cls).
 OT-CFA `shared` / `random_shift` allow an empty (class, group) cell (114 classes: 2 classes have
 no dark train image): that class gets weight 0 in t for the pair; `pooled_*` still stop.
 

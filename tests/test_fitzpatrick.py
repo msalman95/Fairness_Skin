@@ -86,7 +86,7 @@ def test_loaders_batches(tmp_path, monkeypatch):
 
 def test_all_fitzpatrick_configs_load():
     files = sorted(glob.glob(os.path.join(ROOT, "configs", "fitzpatrick17k_c", "*", "*.yaml")))
-    assert len(files) == 25
+    assert len(files) == 33
     names = set()
     for f in files:
         cfg = C.load_config(f)
@@ -110,10 +110,10 @@ def test_config_checks():
         C.load_config(path, ["data.num_classes=8"])
     with pytest.raises(ValueError, match="select"):
         C.load_config(path, ["select={sex: Male}"])
-    with open(os.path.join(ROOT, "configs", "fitzpatrick17k_c", "9cls", "otcfa_shared_cb.yaml")) as f:
+    with open(os.path.join(ROOT, "configs", "fitzpatrick17k_c", "9cls", "otcfa_cb.yaml")) as f:
         cfg = yaml.safe_load(f)
     cfg["stylemix"] = {"layers": ["layer2"], "p": 0.5, "alpha": 0.1, "partner": "cross"}
-    with pytest.raises(ValueError, match="stylemix needs the lesion_id"):    # no lesion_id sources here
+    with pytest.raises(ValueError, match="stylemix needs an otcfa.cov"):     # per-cell cov: no bank pass
         C.validate(cfg)
 
 
@@ -168,3 +168,31 @@ def test_image_column_matches_disk(tmp_path, monkeypatch, layout):
     (root / "data" / "finalfitz17k" / df[layout].iloc[-1]).unlink()      # one test image missing
     with pytest.raises(FileNotFoundError, match="no image column"):
         build_fitzpatrick17k_c_loaders(6, root=str(root), num_workers=0)
+
+
+def test_sources_from_url():
+    """Source website: host of url; a row with no url gets the host its url_alphanum starts with."""
+    from scripts.datasets import fitzpatrick17k_c_sources
+    df = pd.DataFrame({"url": ["https://www.dermaamin.com/a/b.jpg", "http://atlasdermatologico.com.br/x.jpg",
+                               np.nan, np.nan],
+                       "url_alphanum": ["httpswwwdermaamincomabjpg", "httpatlasdermatologicocombrxjpg",
+                                        "httpwwwdermaamincomsiteimagesq.jpg", "httpotherhostcomz.jpg"]})
+    assert fitzpatrick17k_c_sources(df).tolist() == ["dermaamin.com", "atlasdermatologico.com.br",
+                                                     "dermaamin.com", ""]
+    assert fitzpatrick17k_c_sources(df.drop(columns=["url", "url_alphanum"])).tolist() == [""] * 4
+
+
+def test_stylemix_partner_same_class_and_source_without_lesion_id():
+    """No lesion_id: the source column picks the pool, each image is its own lesion, '' never mixes."""
+    df = pd.DataFrame({"image": [f"i{k}" for k in range(8)], "class_id": [0] * 8,
+                       "source": ["a", "a", "a", "b", "b", "a", "b", ""]})
+    g = np.array([0, 1, 1, 0, 1, 0, 1, 1])
+    mx = M.StyleMixer(["layer2"], df, p=1.0, alpha=0.1, partner="cross", seed=0)
+    mx.build_bank({"layer2": torch.zeros(8, 4)}, df.class_id.to_numpy(), g)
+    assert sorted(mx.candidates(0, 0, 0).tolist()) == [1, 2]            # source a, other group
+    assert mx.candidates(3, 0, 0).tolist() == [4, 6]                    # source b
+    assert mx.candidates(7, 0, 1) is None                               # unknown source: never mixed
+    assert 7 not in mx.candidates(5, 0, 0)                              # ... and never a partner
+    same = M.StyleMixer(["layer2"], df, p=1.0, alpha=0.1, partner="same", seed=0)
+    same.build_bank({"layer2": torch.zeros(8, 4)}, df.class_id.to_numpy(), g)
+    assert same.candidates(0, 0, 0).tolist() == [5]                     # never the image itself
