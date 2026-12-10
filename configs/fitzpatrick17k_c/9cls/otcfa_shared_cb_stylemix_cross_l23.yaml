@@ -1,0 +1,83 @@
+# OT-CFA shared + StyleMix, run A2 (optional): layer2 + layer3, other skin group.
+# Same settings as configs/fitzpatrick17k_c/9cls/otcfa_shared_cb.yaml (run B), plus the stylemix section of
+# configs/isic2019/otcfa_shared_cb_stylemix_cross_l23_lesion8020.yaml: within-class style mixing with a partner of the same
+# class and source website (Fitzpatrick17k-C has no lesion_id: source = host of the url column).
+# Training only; the mixing starts at otcfa.warmup. No change at test time.
+# Check that arcface (dropout, embedding_dim) is the same as in the config saved in B's checkpoints.
+# Fitzpatrick17k-C (Abhishek et al., Scientific Data 2025), fixed train / val / test `partition`;
+# rows with qc '3 Wrongly labelled' and with unknown skin type (fst 0) removed.
+# Group: skin_color, light (FST I-III) / dark (FST IV-VI).
+# Task: 9 classes (nine_partition_label).
+# Run:  python train.py --config configs/fitzpatrick17k_c/9cls/otcfa_shared_cb_stylemix_cross_l23.yaml --seed 42
+#       python test.py  --config configs/fitzpatrick17k_c/9cls/otcfa_shared_cb_stylemix_cross_l23.yaml --seed 42
+
+name: otcfa_shared_cb_stylemix_cross_l23_9cls # output folder: outputs/<dataset>/<split>/<name>/
+method: OTCFA
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: fitzpatrick17k_c    # isic2019 | fitzpatrick17k_c
+  root: /local/scratch/datasets/Medical/Fitzpatrick   # Fitzpatrick17k-C.csv, images in data/finalfitz17k/
+  split: fixed                 # the CSV's partition column: val + test
+  num_classes: 9               # 9: nine_partition_label | 114: label
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  skin_color: Dark
+
+# ArcFace head: backbone feature -> Dropout -> Linear(embedding_dim) -> BN -> L2-norm,
+# then cosine to one normalized weight vector per class.
+arcface:
+  s: 4.0                       # logit scale (ArcFace paper: 64)
+  m: 0.1                       # additive angular margin on the true class, radians (ArcFace paper: 0.5)
+  embedding_dim: 256
+  dropout: 0.4
+
+# OT-CFA term, shared / pooled maps (OT-CFA section of scripts/methods.py).
+otcfa:
+  attrs: [skin_color]          # axes of the dataset; one axis -> its groups only
+  lam: 1.0                     # weight of the shifted-feature loss; 0 -> exactly ArcFace + CB
+  cov: shared                  # shared | pooled_mean | pooled_full | random_shift (control)  (old: mean | diag | full)
+  warmup: 5                    # first epoch with the shifted-feature term and the averaged predictor (>= 1)
+
+# StyleMix (training only). Absent section = off (exactly OT-CFA).
+stylemix:
+  layers: [layer2, layer3]     # resnet18 stages to mix after (layer1 .. layer4)
+  p: 0.5                       # share of the images with a partner that are mixed (per image)
+  alpha: 0.1                   # lam ~ Beta(alpha, alpha) (MixStyle, Zhou et al. ICLR 2021)
+  partner: cross               # cross (other skin group) | same (same skin group: control)
+
+sampler: none                  # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: skin_color       # axis for sampler: group (also the dataset's "sensitive" key)
+
+loss:
+  name: cb                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
+  beta: 0.9999                 # class weight (1 - beta) / (1 - beta^n), n = train images of the class
+
+model:
+  arch: resnet18               # resnet18 | vgg11_bn
+  pretrained: true             # ImageNet (torchvision IMAGENET1K_V1)
+
+train:
+  epochs: 200
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  scheduler:
+    name: step                 # StepLR, stepped once per epoch
+    step_size: 160
+    gamma: 0.1
+
+metrics:
+  save_per_class_tpr: true     # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: true     # fairness gaps ignore classes with no true image in light or in dark (log: n_fair_classes)
+
+output_root: outputs

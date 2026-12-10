@@ -693,7 +693,8 @@ def averaged_cosine(h, g, W, st, cov, num_groups):
 # statistics pass of OT-CFA (eval mode, eval transform). Selection: Bernoulli(p), and only if the image
 # has a known source and a partner pool. The same r and lam are used at every mixing layer of a forward.
 # Source = the lesion_id text before the first "_" (e.g. HAM, BCN); no lesion_id -> unknown source:
-# never mixed and never a partner. The mixer has its own numpy RNG (never the torch RNG). Not used at
+# never mixed and never a partner. A dataset with no lesion_id (Fitzpatrick17k-C) gives a "source"
+# column (the source website); each image is then its own lesion (no partner is the image itself). The mixer has its own numpy RNG (never the torch RNG). Not used at
 # test time (eval mode or no draws: no change), and nothing is saved in the checkpoint.
 # Reference: MixStyle (Zhou et al., ICLR 2021) mixes mu and sigma the same way; its p is per batch,
 # here per image.
@@ -713,22 +714,32 @@ def data_sources(lesion_ids):
     return lid.str.split("_", n=1).str[0].fillna("").tolist()
 
 
+def style_sources(train_df):
+    """(source of each row, lesion key of each row) for StyleMix. With lesion_id (ISIC 2019): source =
+    data_sources(lesion_id), lesion = lesion_id. Else (Fitzpatrick17k-C): the "source" column, and the
+    image id as the lesion. "" = unknown source."""
+    if "lesion_id" in train_df.columns:
+        return data_sources(train_df["lesion_id"]), train_df["lesion_id"].astype("string").fillna("")
+    if "source" in train_df.columns:
+        return train_df["source"].astype("string").fillna("").str.strip().tolist(), train_df["image"].astype(str)
+    raise ValueError("stylemix needs a 'lesion_id' or a 'source' column in the train split")
+
+
 class StyleMixer:
     """Bank, partner draws and forward hooks of StyleMix (section above).
-    train_df: the train split (image, class_id, lesion_id), in the row order of the train_eval loader."""
+    train_df: the train split (image, class_id, lesion_id or source), in the row order of the train_eval loader."""
 
     def __init__(self, layers, train_df, p=0.5, alpha=0.1, partner="cross", seed=0):
         self.layers, self.p, self.alpha, self.partner = tuple(layers), p, alpha, partner
         self.rng = np.random.default_rng(seed)
-        for col in ("image", "lesion_id"):
-            if col not in train_df.columns:
-                raise ValueError(f"stylemix needs the column '{col}' in the train split")
+        if "image" not in train_df.columns:
+            raise ValueError("stylemix needs the column 'image' in the train split")
         self.row = {str(im): i for i, im in enumerate(train_df["image"])}
-        src = data_sources(train_df["lesion_id"])
+        src, lesion = style_sources(train_df)
         names = sorted({s for s in src if s})
         self.source_names = names
         self.source = np.array([names.index(s) if s else -1 for s in src])
-        self.lesion = pd.factorize(train_df["lesion_id"].astype("string").fillna(""))[0]
+        self.lesion = pd.factorize(lesion)[0]
         self.y = train_df["class_id"].to_numpy()
         self.bank = self.pools = self.draws = None
         self.gap_info = None                       # bank diagnostics (build_bank)
@@ -906,9 +917,9 @@ class OTCFA(ArcFace):
             n = len(self.mixer.source)
             unknown = int((self.mixer.source < 0).sum())
             df = loaders["train_df"]
-            src, cnt = np.unique(data_sources(df["lesion_id"]), return_counts=True)
+            src, cnt = np.unique(style_sources(df)[0], return_counts=True)
             print(f"StyleMix: train sources {dict(zip(src.tolist(), cnt.tolist()))}"
-                  f" ('' = no lesion_id: never mixed, never a partner; {unknown} of {n} = {unknown / n:.1%})")
+                  f" ('' = unknown source: never mixed, never a partner; {unknown} of {n} = {unknown / n:.1%})")
             if unknown:
                 cells = df[self.mixer.source < 0].groupby(["class_id", self.cols[0]]).size()
                 top = cells.idxmax(), int(cells.max())

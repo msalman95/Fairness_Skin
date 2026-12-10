@@ -402,6 +402,7 @@ def load_fitzpatrick17k_c(num_classes, csv_path=None, root=FITZ_ROOT, verbose=Tr
     df["fst"] = df["fst"].astype(int)
     df["skin_color_binary"] = (df["fst"] >= 4).astype(int)
     df["image"] = df["filepath"]
+    df["source"] = fitzpatrick17k_c_sources(df)
     out = {s: df[df["partition"] == s].reset_index(drop=True) for s in splits}
     if verbose:
         print(f"Fitzpatrick17k-C ({col}, {num_classes} classes): {n0} rows, removed {n_qc} "
@@ -433,6 +434,23 @@ def fitzpatrick17k_c_image_column(dfs, image_dir):
         f"Fitzpatrick17k-C: no image column of the CSV matches the files in {image_dir} "
         f"({len(df)} images). Missing per column: "
         + "; ".join(f"{c}: {n} (e.g. {ex})" for c, (n, ex) in missing.items()))
+
+
+def fitzpatrick17k_c_sources(df):
+    """Source website of each row (used by StyleMix): the host of `url` without "www."
+    (dermaamin.com, atlasdermatologico.com.br). A row with no url gets the host whose letters and
+    digits start its url_alphanum (the url without punctuation); "" if none matches (unknown source)."""
+    if "url" not in df.columns:
+        return pd.Series("", index=df.index)
+    host = df["url"].astype("string").str.extract(r"^https?://(?:www\.)?([^/]+)", expand=False)
+    known = sorted(set(host.dropna()))
+    if "url_alphanum" in df.columns:
+        alnum = df["url_alphanum"].astype("string").fillna("")
+        for h in known:
+            key = "".join(ch for ch in h if ch.isalnum())
+            hit = host.isna() & alnum.str.replace(r"^https?(www)?", "", regex=True).str.startswith(key)
+            host = host.mask(hit, h)
+    return host.fillna("").astype(str)
 
 
 def build_fitzpatrick17k_c_loaders(num_classes, root=FITZ_ROOT, sensitive_attr="skin_color_binary",

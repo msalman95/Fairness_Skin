@@ -1,0 +1,77 @@
+# OT-CFA (per-cell Gaussian OT counterfactual features) on skin_color, ArcFace + class-balanced CE.
+# Fitzpatrick17k-C (Abhishek et al., Scientific Data 2025), fixed train / val / test `partition`;
+# rows with qc '3 Wrongly labelled' and with unknown skin type (fst 0) removed.
+# Group: skin_color, light (FST I-III) / dark (FST IV-VI).
+# Task: 114 classes (label).
+# Method and training settings: same as configs/isic2019/otcfa_cb_lesion8020.yaml (its header has the method notes).
+# Run:  python train.py --config configs/fitzpatrick17k_c/114cls/otcfa_cb.yaml --seed 42
+#       python test.py  --config configs/fitzpatrick17k_c/114cls/otcfa_cb.yaml --seed 42
+
+name: otcfa_cb_114cls          # output folder: outputs/<dataset>/<split>/<name>/
+method: OTCFA
+seed: 42                       # --seed overrides
+device: cuda:1                 # --device overrides (falls back to cpu without CUDA)
+
+data:
+  dataset: fitzpatrick17k_c    # isic2019 | fitzpatrick17k_c
+  root: /local/scratch/datasets/Medical/Fitzpatrick   # Fitzpatrick17k-C.csv, images in data/finalfitz17k/
+  split: fixed                 # the CSV's partition column: val + test
+  num_classes: 114             # 9: nine_partition_label | 114: label
+  image_size: 128
+  crop_size: 112
+  num_workers: 16
+
+# Axis -> group. Each axis gets a checkpoint best_<axis>, picked by the val balanced
+# accuracy of that group. Only these axes are evaluated and logged.
+select:
+  skin_color: Dark
+
+# ArcFace head: backbone feature -> Dropout -> Linear(embedding_dim) -> BN -> L2-norm,
+# then cosine to one normalized weight vector per class.
+arcface:
+  s: 4.0                       # logit scale (ArcFace paper: 64)
+  m: 0.1                       # additive angular margin on the true class, radians (ArcFace paper: 0.5)
+  embedding_dim: 256
+  dropout: 0.4
+
+# OT-CFA term (OT-CFA section of scripts/methods.py). Group = joint value of attrs (skin_color -> 2 groups).
+otcfa:
+  attrs: [skin_color]          # axes of the dataset; one axis -> its groups only
+  lam: 1.0                     # weight of the counterfactual loss; 0 -> exactly ArcFace + CB
+  kappa: 10.0                  # shrinkage of each (class, group) cell to its class, in images; 0 -> raw cell statistics
+  eps: 1.0e-2                  # ridge added to every cell covariance (h is BatchNorm-standardized)
+  cov: diag                    # diag (per-dimension scale) | mean (mean shift only) | full (Gaussian OT map;
+                               #   noisy for cells much smaller than ~1000 images in 128 dimensions)
+  min_cell: 10                 # a (class, group) cell with fewer train images is not a source or a target
+  null_map: false              # true -> null-map control: groups shuffled inside each class before the statistics
+  warmup: 5                    # first epoch with the counterfactual term (maps are re-estimated every epoch)
+
+sampler: none                  # none | class (inverse class frequency) | group (inverse group frequency)
+sampler_attr: skin_color       # axis for sampler: group (also the dataset's "sensitive" key)
+
+loss:
+  name: cb                     # ce (cross-entropy) | cb (class-balanced CE, Cui et al. 2019)
+  beta: 0.9999                 # class weight (1 - beta) / (1 - beta^n), n = train images of the class
+
+model:
+  arch: resnet18               # resnet18 | vgg11_bn
+  pretrained: true             # ImageNet (torchvision IMAGENET1K_V1)
+
+train:
+  epochs: 200
+  batch_size: 256
+  shuffle: true                # ignored when a sampler is used
+  optimizer:
+    name: adam
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  scheduler:
+    name: step                 # StepLR, stepped once per epoch
+    step_size: 160
+    gamma: 0.1
+
+metrics:
+  save_per_class_tpr: false    # true -> also log per-class TPR per group to per_class_tpr_seed*.txt
+  skip_empty_classes: true     # fairness gaps ignore classes with no true image in light or in dark (log: n_fair_classes)
+
+output_root: outputs

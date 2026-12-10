@@ -300,8 +300,6 @@ def load_config(path, overrides=()):
 
 def _validate_stylemix(cfg, demos):
     sm, o = cfg["stylemix"], cfg["otcfa"]
-    if cfg["data"]["dataset"] != "isic2019":
-        raise ValueError("stylemix needs the lesion_id sources of ISIC 2019 (not in this dataset)")
     if o["cov"] not in OTCFA_SHIFT_COV:
         raise ValueError(f"stylemix needs an otcfa.cov with an end-of-epoch pass {OTCFA_SHIFT_COV}, got {o['cov']!r}")
     if len(o["attrs"]) != 1:
